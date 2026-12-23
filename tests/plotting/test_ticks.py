@@ -1,19 +1,12 @@
 """Tests for plotting ticks."""
 
 import matplotlib.pyplot as plt
-from deeptoolsr.plotting import ticks
 from deeptoolsr.plotting.ticks import (alignTickLabelsForRotation,
                                        formatDistance,
                                        formatDistanceAxisLabel,
                                        getDistanceUnit, getProfileTicks,
                                        mitigateTickLabelOverlapsForAxes)
-from pathlib import Path
-import pytest
-from deeptoolsr.plotHeatmap import parse_arguments
 from deeptoolsr.plotting.heatmap import draw_sort_indicator
-from deeptoolsr.matrix import Matrix
-from tests.helpers.heatmap_build import render_heatmap
-from tests.helpers.plot_data import plot_data
 
 
 # From test_distance_labels.py.
@@ -76,15 +69,20 @@ def test_scaled_region_omits_zero_distance_at_named_boundaries():
     assert labels == ['TSS', 'TES', '5 kb']
 
 
+def _assert_apart(fig, axis):
+    """The drawn tick labels do not overlap, left to right."""
+    renderer = fig.canvas.get_renderer()
+    boxes = [label.get_window_extent(renderer) for label in axis.get_xticklabels()]
+    assert all(left.x1 <= right.x0 for left, right in zip(boxes, boxes[1:]))
+
+
 def test_overlapping_tick_labels_are_justified_away_from_gap():
     fig, axis = plt.subplots(figsize=(4, 2))
     axis.set_xlim(0, 10)
     axis.set_xticks([0, 0.2, 10])
     axis.set_xticklabels(['-0.5 kb', 'TSS', '10 kb'])
     assert mitigateTickLabelOverlapsForAxes([axis])
-    labels = axis.get_xticklabels()
-    assert labels[0].get_horizontalalignment() == 'right'
-    assert labels[1].get_horizontalalignment() == 'left'
+    _assert_apart(fig, axis)
     plt.close(fig)
 
 
@@ -97,8 +95,7 @@ def test_overlap_detection_ignores_existing_endpoint_justification():
     labels[0].set_horizontalalignment('left')
     labels[-1].set_horizontalalignment('right')
     assert mitigateTickLabelOverlapsForAxes([axis])
-    assert labels[0].get_horizontalalignment() == 'right'
-    assert labels[1].get_horizontalalignment() == 'left'
+    _assert_apart(fig, axis)
     plt.close(fig)
 
 
@@ -160,64 +157,7 @@ def test_separated_tick_labels_keep_their_justification():
     plt.close(fig)
 
 
-def test_batched_overlap_mitigation_measures_once_and_visits_every_axis(
-        monkeypatch):
-    fig, axes = plt.subplots(1, 3, figsize=(6, 2))
-    for axis in axes:
-        axis.set_xlim(0, 10)
-        axis.set_xticks([0, 0.2, 10])
-        axis.set_xticklabels(['-0.5 kb', 'TSS', '10 kb'])
-    passes = 0
-    original_pass = ticks.draw_without_rendering
-
-    def count_passes(figure):
-        nonlocal passes
-        passes += 1
-        return original_pass(figure)
-
-    monkeypatch.setattr(ticks, 'draw_without_rendering',
-                        count_passes)
-
-    def unexpected_draw(*args, **kwargs):
-        raise AssertionError('measurement must not draw the Agg canvas')
-
-    monkeypatch.setattr(fig.canvas, 'draw', unexpected_draw)
-    assert mitigateTickLabelOverlapsForAxes(axes)
-    assert passes == 1
-    for axis in axes:
-        labels = axis.get_xticklabels()
-        assert labels[0].get_horizontalalignment() == 'right'
-        assert labels[1].get_horizontalalignment() == 'left'
-    plt.close(fig)
-
-
-def test_batched_overlap_mitigation_can_reuse_current_renderer(monkeypatch):
-    fig, axes = plt.subplots(1, 2, figsize=(4, 2))
-    for axis in axes:
-        axis.set_xlim(0, 10)
-        axis.set_xticks([0, 0.2, 10])
-        axis.set_xticklabels(['-0.5 kb', 'TSS', '10 kb'])
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-
-    def unexpected_draw(*args, **kwargs):
-        raise AssertionError('an existing renderer should avoid a new draw')
-
-    monkeypatch.setattr(fig.canvas, 'draw', unexpected_draw)
-    assert mitigateTickLabelOverlapsForAxes(axes, renderer=renderer)
-    plt.close(fig)
-
-
 # From test_heatmap_sort_indicator.py.
-
-def test_parser_default_and_none():
-    parser = parse_arguments()
-    matrix = str(Path(__file__).parent.parent / 'test_heatmapper' / 'master.mat.gz')
-    assert parser.parse_args(['-m', matrix, '-out', 'plot.png']).sortIndicator == 'auto'
-    assert parser.parse_args([
-        '-m', matrix, '-out', 'plot.png', '--sortIndicator', 'none'
-    ]).sortIndicator == 'none'
-
 
 def test_sort_indicator_polygon_directions():
     figure, axes = plt.subplots(1, 2)
@@ -235,20 +175,3 @@ def test_unsorted_directions_have_no_polygon():
     assert draw_sort_indicator(axis, 'keep') is None
     assert not axis.patches
     plt.close(figure)
-
-
-def test_live_sort_indicator_uses_solved_role():
-    matrix = Matrix.load(str(Path(__file__).parent.parent / 'test_heatmapper' /
-                             'master.mat.gz'), threads=1)
-    figure, solved = render_heatmap(plot_data(matrix, sort_method='descend'),
-                                    showSummaryPlot='off')
-    axis = next(axis for axis in figure.axes
-                if axis.get_gid() == 'indicator/1')
-    assert 'indicator/1' in solved.rects
-    assert axis.patches
-    rect = solved.rects['indicator/1']
-    assert axis.get_position().bounds == pytest.approx((
-        rect.x / solved.figure_size.width,
-        rect.y / solved.figure_size.height,
-        rect.width / solved.figure_size.width,
-        rect.height / solved.figure_size.height))

@@ -1,6 +1,7 @@
 """Persistent user options for deepToolsR."""
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -12,6 +13,15 @@ DEFAULTS = {
     "raster_bit_depth": 8,
     "count_unit": "auto",
 }
+
+# PowerPoint (.pptx) output: svgslide's merge threshold (None: never merge),
+# merge scope and outline precision in points (None: full precision).
+PPTX_DEFAULTS = {
+    "pptx_merge": 2000,
+    "pptx_merge_scope": "group",
+    "pptx_precision": None,
+}
+PPTX_MERGE_SCOPES = ("group", "touching", "figure")
 
 RASTER_FILTERS = ("triangle", "mitchell", "catmullrom", "cubic", "box", "point")
 COUNT_UNITS = ("auto", "read", "fragment")
@@ -52,6 +62,37 @@ def load_options(path=None, *, stored=None):
                 and 1 <= budget <= (1 << 64) - 1):
             options['ward_distance_budget_bytes'] = budget
     return options
+
+
+def _valid_pptx(key, value):
+    if key == "pptx_merge_scope":
+        return value in PPTX_MERGE_SCOPES
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if key == "pptx_merge":
+        return isinstance(value, int) and value >= 0
+    return math.isfinite(value) and value > 0
+
+
+def load_pptx_options(stored):
+    """Return the .pptx settings of a parsed options file and the keys whose
+    stored values were invalid (and replaced by their defaults)."""
+    values = dict(PPTX_DEFAULTS)
+    invalid = []
+    for key in PPTX_DEFAULTS:
+        if isinstance(stored, dict) and key in stored:
+            if _valid_pptx(key, stored[key]):
+                values[key] = stored[key]
+            else:
+                invalid.append(key)
+    return values, invalid
+
+
+def pptx_text(value):
+    """A .pptx setting as the ``deeptoolsr options`` flags spell it."""
+    return "none" if value is None else value
 
 
 def save_options(options, path=None):
@@ -168,7 +209,7 @@ def resolve_style(options):
 
 
 def build_persisted_options(native, font_family=None, font_multiplier=None,
-                            text_hinting=None, path=None):
+                            text_hinting=None, pptx=None, path=None):
     """Assemble the full expanded schema to write from the ``options`` command.
 
     Starts from the complete defaults, overlays whatever is already on disk
@@ -182,10 +223,12 @@ def build_persisted_options(native, font_family=None, font_multiplier=None,
         stored["typography"].pop("legend_title_text", None)
     if isinstance(stored.get("geometry"), dict):
         stored["geometry"].pop("legend_title_to_entries_gap", None)
-    merged = _deep_merge({**DEFAULTS, **default_style_dict()}, stored)
+    merged = _deep_merge(
+        {**DEFAULTS, **PPTX_DEFAULTS, **default_style_dict()}, stored)
     for key in (*DEFAULTS, 'number_of_processors'):
         if key in native:
             merged[key] = native[key]
+    merged.update(pptx or {})
     if native.get('number_of_processors') == 'auto':
         merged.pop('number_of_processors', None)
     if font_family is not None:

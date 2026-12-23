@@ -9,13 +9,13 @@ extensions; the command-line programs are provided by the Python package
 with RNA-seq in mind, and so they can be installed beside the originals.
 
 **Status:** deepToolsR is under active development. This is a beta release
-(0.10.5-beta) and it may still contain bugs. Please check results that matter
+(0.20.0-beta) and it may still contain bugs. Please check results that matter
 against deepTools 3.5.6, and report problems at <https://github.com/krystianll/deepToolsR/issues>.
 
 | Command                        | Purpose                                                                 |
 | ------------------------------ | ----------------------------------------------------------------------- |
 | `bamCoverageR`                 | coverage tracks (bigWig/bedGraph) from BAM files                        |
-| `bigWigOperationsR`            | `info`, `scale` and `merge` for bigWig tracks                           |
+| `bigWigOperationsR`            | `info` and bin-by-bin `transform` (`scale`, `merge`, `compare`) of bigWigs |
 | `computeMatrixR`               | signal matrices around genomic regions                                  |
 | `computeMatrixOperationsR`     | inspect and transform saved matrices                                    |
 | `plotMatrixR`                  | profiles, heatmaps or both from one matrix                              |
@@ -83,8 +83,10 @@ Every command accepts `--help`.
 **New tools and options**
 
 - `plotMatrixR` is the unified command to plot profiles, heatmaps or both using a new unified collision-aware plotting engine. The new grid system enables custom sample/region group arrangement. `plotProfileR` and `plotHeatmapR` are also available for compatibility.
-- Also in plotting: `--arrangeGroups` (select and order region groups), `--groupsAsSampleSets`, `--axisVisibility`, `--commonLegend` (`auto|yes|no`), `--distanceUnit` and `--distanceUnitLocation`, `--showRegionCounts`, `--aspectRatio`, geometric and trimmed means for profile trace, confidence intervals and bootstrap, `--sortIndicator`, `--zMid`, per-sample-set, per-panel or per-heatmap automatic heatmap limits (`--zAxisLimits`), shared headers from nested labels (`--nestedHeaders`), step-shaped profiles (`--linesAsSteps`), `--quantiles`, a pseudo-log profile Y axis (`--yScale pseudolog`) and more.
-- `bigWigOperationsR`: scaling and merging bigWig files.
+- Also in plotting: `--arrangeGroups` (select and order region groups), `--groupsAsSampleSets`, `--axisVisibility`, `--commonLegend` (`auto|yes|no`), `--distanceUnit` and `--distanceUnitLocation`, `--showRegionCounts`, `--aspectRatio`, geometric and trimmed means for profile trace, confidence intervals and bootstrap, `--sortIndicator`, `--zMid`, per-sample-set, per-panel or per-heatmap automatic heatmap limits (`--zAxisLimits`), shared headers from nested labels (`--nestedHeaders`), step-shaped profiles (`--linesAsSteps`), `--quantiles`, a pseudo-log profile Y axis (`--yScale pseudolog`), editable PowerPoint output (`.pptx`, with the optional `svgslide` package) and more.
+- `bigWigOperationsR`: `transform` runs computeMatrixOperationsR's transform
+  steps (plus `--smooth` and `--reciprocalRatio`) bin by bin over bigWig
+  files; `scale`, `merge` and `compare` (like bigwigCompare) are shortcuts.
 - `bamCoverageR`: `--normalizeUsing coverage-mean|coverage-sum|read-count`,
   `--strandedness` (including inference), `--collapse`, whitelists and
   `--filterByOverlap`, `--filterMode`, `--zoomLevels`, `--compressionLevel`,
@@ -133,8 +135,12 @@ Every command accepts `--help`.
   all its aligned bases. deepTools 3.5.6 cut such reads at the extension
   length and could lose aligned exons.
 - `bamCoverageR --countUnit auto|read|fragment` sets what counts once. The
-  default, `auto`, is `read` without `--extendReads` and `--collapse`, and
-  `fragment` with either. `read` (as in deepTools 3.5.6) counts each retained
+  default, `auto`, is `fragment` with `--extendReads`, `--collapse center`,
+  or `--collapse 5prime/3prime` with `--strandedness`, and `read` otherwise:
+  unstranded, a fragment has no 5' or 3' end, so `--collapse 5prime/3prime`
+  marks each read's own end (two marks per proper pair, as deepTools
+  `--Offset`), and `--countUnit fragment` with it is an error.
+  `read` (as in deepTools 3.5.6) counts each retained
   alignment, so the overlap of two mates counts 2 and, with `--extendReads`,
   a proper pair covers its fragment twice; `--collapse` places each alignment
   at its own 5'/3' end or centre, strandedness-aware. `fragment`
@@ -144,10 +150,10 @@ Every command accepts `--help`.
   divide by the number of fragments. Single-end data is the same in both.
   A dovetailed pair is a proper pair whose reverse mate starts left of its
   forward mate and overlaps it (a read-through of an insert shorter than the
-  reads). `fragment` counts it once, spanning its leftmost to its rightmost
-  aligned base; `read` counts each mate, and `--extendReads` extends each on
-  its own. A pair spanning the origin of a circular chromosome (mates that do
-  not overlap) stays two reads in both units. deepTools 3.5.6 handles every
+  reads). Its fragment runs from the forward mate's start to the reverse
+  mate's end; the adapter bases read past those ends are clipped. `fragment`
+  counts it once and `read` counts each clipped mate. A pair spanning the
+  origin of a circular chromosome (mates that do not overlap) stays two reads in both units. deepTools 3.5.6 handles every
   pair as two reads.
   The default can be stored with `deeptoolsr options --countUnit`.
 - With `--extendReads`, deepTools 3.5.6 gives 2 across a proper pair, and
@@ -167,6 +173,12 @@ Every command accepts `--help`.
   accepts flag names and `0x` hex (for example `DUP,SECONDARY`). A single
   number means the same as in deepTools 3.5.6, which takes one integer for
   each option.
+- bamCoverageR black- and whitelists judge reads by their aligned bases, not
+  their extension; `--ignoreDuplicates` uses the duplicate flag; the
+  `filtered` count is exact and counts only reads that reach the track.
+- `computeMatrixOperationsR sort -R` keeps the matrix's group order, and
+  `bigWigOperationsR compare` defaults to `--binSize 1`. See
+  [other differences](docs/differences-from-deeptools.md).
 - computeMatrixR drops regions whose body is shorter than one bin; deepTools
   3.5.6 kept them as rows of NaN (or 0 with `--missingDataAsZero`).
 - A BED `#` group line with no regions under it is skipped with a warning;
@@ -215,7 +227,11 @@ Every command accepts `--help`.
   (confirmed by the deepTools authors in
   [deepTools issue #1048](https://github.com/deeptools/deepTools/issues/1048)).
   To reproduce deepTools BPM tracks, use `--normalizeUsing CPM
-  --normalizationDenominator filtered --filterMode deeptools`.
+  --normalizationDenominator filtered --filterMode deeptools --countUnit read`
+  (deepTools' own count is an estimate, so small differences remain).
+- `--outFileSortedRegions` writes correct BED12 block starts, and
+  `computeMatrixOperationsR info`/`dataRange` differ in layout and NaN
+  handling. See [other differences](docs/differences-from-deeptools.md).
 - Reference-point ticks sit on the reference nucleotide's bin, as in
   scale-regions mode; deepTools 3.5.6 puts them half a bin away. Regions with
   equal sort values keep their input order on every platform.
@@ -287,6 +303,8 @@ method, confidence intervals, all cases and how to reproduce them.
 - [CHANGES.txt](CHANGES.txt): release notes and the deepTools history
 - [KNOWN_ISSUES.md](KNOWN_ISSUES.md): known plotting-layout issues
 - [PLOTTING_STYLE.md](PLOTTING_STYLE.md): fonts, geometry and `options.txt`
+- [docs/differences-from-deeptools.md](docs/differences-from-deeptools.md):
+  other differences from deepTools 3.5.6, in detail
 
 ## Licence and credits
 

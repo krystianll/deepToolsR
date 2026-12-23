@@ -152,11 +152,11 @@ def _is_cram(path):
         return True  # reported when the alignments are opened
 
 
-def _estimate_fragment_length(bam_path, cov, reference, sample=10000):
+def _estimate_fragment_length(bam_path, cov, reference, threads=1, sample=10000):
     """Median fragment length: proper-pair |TLEN| if paired, else median read
     length. Delegates to the native coverage backend (`cov`) so no pysam (and
     thus no htslib) is required."""
-    return cov.estimate_fragment_length(native_path(bam_path), sample, reference)
+    return cov.estimate_fragment_length(native_path(bam_path), sample, reference, threads)
 
 
 def _merge_intervals(intervals):
@@ -251,8 +251,8 @@ def _infer_strandedness(bam, bed, min_mapq, coverage_module, reference,
                         ignore_duplicates=False, sam_flag_include=0,
                         sam_flag_exclude=0):
     """Infer library strandedness from known-strand probe genes (RSeQC-style)."""
-    chroms = {target["name"]
-              for target in coverage_module.bam_index_stats(native_path(bam), reference)["targets"]}
+    targets = coverage_module.bam_index_stats(native_path(bam), reference, counts=False)["targets"]
+    chroms = {target["name"] for target in targets}
     regions = _parse_probe_bed(bed, chroms)
     if not regions:
         sys.exit("--strandedness file=%s has no stranded (>=6-column) entries." % bed)
@@ -344,49 +344,66 @@ def parse_arguments():
     shape = p.add_argument_group("Read model")
     shape.add_argument("--extendReads", "-e", nargs="?", const=-1,
                        type=extend_reads_value, default=0,
-                       help="Extend to the whole fragment, filled solidly. Proper pair: "
-                            "from the forward mate's start to the reverse mate's end; "
-                            "with --countUnit read each retained mate covers it (2 in "
-                            "every metric when both are retained), with fragment it "
-                            "counts once. Any other read: from its 5' end, this length "
-                            "(or the inferred median with no value), but never shorter "
-                            "than the read's own span. A dovetailed pair (see "
-                            "--countUnit) is two single reads, each extended on its "
-                            "own, with --countUnit read, and one fragment from its "
-                            "leftmost to its rightmost aligned base with fragment. A "
-                            "pair spanning the origin of a circular chromosome (such "
-                            "as chrM) is always two single reads.")
+                       help="Extend to the whole fragment, filled solidly. A proper pair "
+                            "(or a mate whose partner is missing or filtered out): from "
+                            "the forward mate's start to the reverse mate's end, taken "
+                            "from the mates' aligned positions (a lone mate: from the MC "
+                            "tag, else TLEN); with --countUnit read each mate covers it "
+                            "(2), with fragment it counts once. A single-end read: from "
+                            "its 5' end by this length (or the inferred median with no "
+                            "value), never shorter than its own aligned span. Reads of an "
+                            "improper pair (including a pair across the origin of a "
+                            "circular chromosome) keep their own aligned bases. There is "
+                            "no pair-length limit beyond --maxFragmentLength.")
     shape.add_argument("--skipIntrons", action="store_true",
                        help="With --extendReads: leave each read's own introns (CIGAR "
                             "N) empty, for single reads and both mates of a pair. The "
                             "gap between mates and the extension past a single read's "
                             "end were not observed, so they stay filled.")
     shape.add_argument("--collapse", choices=list(_COLLAPSE), default="none",
-                       help="Collapse to a 5'/3' end or centre. Strandedness-aware: "
-                            "with --strandedness, 5prime/3prime refer to the "
-                            "transcript, so a read on the strand opposite the RNA "
-                            "(e.g. read 1 of a reverse-stranded library) uses its own "
-                            "3' end for 5prime; unstranded, each read uses its own "
-                            "5'/3' end. With --countUnit read, each alignment "
-                            "collapses within its own aligned span; with fragment, a "
-                            "proper pair collapses within its fragment, once.")
+                       help="Collapse to a 5'/3' end or centre, taken from the read's "
+                            "ends as --edgeGaps sets them. Strandedness-aware: with --strandedness, "
+                            "5prime/3prime refer to the transcript, so a read on the "
+                            "strand opposite the RNA (e.g. read 1 of a reverse-stranded "
+                            "library) uses its own 3' end for 5prime. Without "
+                            "--strandedness, each read uses its own 5'/3' end (as "
+                            "deepTools --Offset), so a proper pair gives two marks: "
+                            "5prime the two fragment ends, 3prime the inner ends of its "
+                            "two reads; a fragment then has no 5'/3' end, so --countUnit "
+                            "fragment takes only center. With --countUnit read, each "
+                            "alignment collapses within its own span (a "
+                            "proper-pair mate clipped to its fragment); with "
+                            "fragment, a proper pair collapses within its fragment, once, "
+                            "and a mate whose partner is missing at its inferred fragment "
+                            "end.")
     shape.add_argument("--countUnit", choices=["auto", "read", "fragment"], default=None,
-                       help="What counts once. auto (default): read without "
-                            "--extendReads and --collapse, fragment with either. "
-                            "read (deepTools behaviour): "
-                            "each retained alignment, so the overlap of two mates "
-                            "counts 2. fragment: a proper pair with both mates "
-                            "retained counts once in every metric (plain coverage is "
-                            "the union of its mates' blocks), and CPM/RPKM divide by "
-                            "fragments. A dovetailed pair (a proper pair whose reverse "
-                            "mate starts left of its forward mate and overlaps it) "
-                            "counts each mate with read, and once with fragment, "
-                            "spanning its leftmost to rightmost aligned base; a pair "
-                            "spanning a circular chromosome's origin stays two reads. "
-                            "Single-end data is the same in both units. The default can be set with 'deeptoolsr options "
-                            "--countUnit'.")
+                       help="What counts once. auto (default): fragment with "
+                            "--extendReads, --collapse center, or --collapse "
+                            "5prime/3prime with --strandedness; otherwise read; always "
+                            "read with --filterMode deeptools. read (deepTools behaviour): "
+                            "each retained alignment, so the overlap of two mates counts "
+                            "2. fragment: each template once, from its primary "
+                            "alignments: a proper pair (plain coverage is the union of "
+                            "its mates' blocks), an improper pair (its mates' own bases) "
+                            "or a single read; CPM/RPKM divide by fragments. In a proper "
+                            "pair each mate is clipped at its partner's 5' end (adapter "
+                            "read-through of dovetailed or protruding mates, as Picard "
+                            "MergeBamAlignment does). A pair with both mates present "
+                            "needs no TLEN; a lone mate needs its MC tag or a TLEN. "
+                            "Single-end data is the same in both units. The default can "
+                            "be set with 'deeptoolsr options --countUnit'.")
     shape.add_argument("--collapsedLength", type=positive_int, default=1,
                        help="Width of the collapsed feature (default 1; only with --collapse).")
+    shape.add_argument("--edgeGaps", choices=["include", "deeptools"], default="include",
+                       help="Where a read starts and ends when its CIGAR begins or ends "
+                            "with a deletion (D) or intron (N): its span, the fragment "
+                            "length for --minFragmentLength/--maxFragmentLength and the "
+                            "--collapse ends. include (default): from POS to the "
+                            "reference end, gaps included, as htslib, bedtools, STAR "
+                            "and MACS3. deeptools: as deepTools 3.5.6: |TLEN| as a "
+                            "pair's length, M+D+=+X as a single read's, and the first "
+                            "and last aligned bases for --collapse. Coverage always "
+                            "draws aligned bases only.")
 
     filt = p.add_argument_group("Filters")
     filt.add_argument("--minMappingQuality", type=uint8_int, default=0)
@@ -412,23 +429,36 @@ def parse_arguments():
              "and numbers, combined by bitwise OR: '--samFlagExclude DUP,SECONDARY' "
              "= '--samFlagExclude 0x500' = samtools -F 1280. Default 0.")
     filt.add_argument("--ignoreDuplicates", action="store_true",
-                      help="Drop reads with the duplicate FLAG (honours upstream markdup).")
+                      help="Drop reads with the BAM duplicate flag (0x400), as set by "
+                           "samtools markdup or Picard MarkDuplicates; warns when no "
+                           "read is marked.")
     filt.add_argument("--minFragmentLength", type=nonnegative_int, default=0,
-                      help="Minimum |TLEN|, inclusive. With TLEN zero, use aligned "
-                           "CIGAR length including deletions but excluding skipped introns.")
+                      help="Minimum fragment length, inclusive, measured on what the "
+                           "file shows: a pair with both mates present, its observed "
+                           "length from the forward mate's start to the reverse mate's "
+                           "end (after clipping); a mate alone, from its own position, "
+                           "its mate's position and the MC tag; otherwise |TLEN|; a "
+                           "single-end read, from its position to its reference end "
+                           "(deletions and introns included; with --edgeGaps deeptools, "
+                           "its M+D+=+X length).")
     filt.add_argument("--maxFragmentLength", type=nonnegative_int, default=0,
                       help="Maximum length by the same rule as --minFragmentLength; "
-                           "0 means no upper limit.")
+                           "0 means no upper limit. This is the only pair-length "
+                           "limit.")
     filt.add_argument("--filterMode", choices=["primary", "deeptools"], default="primary",
                       help="'primary' (default) excludes secondary+supplementary; "
-                           "'deeptools' skips only unmapped (stock behaviour).")
+                           "'deeptools' skips only unmapped (stock behaviour). "
+                           "Secondary and supplementary alignments are never paired: "
+                           "each is a read of its own. 'deeptools' counts reads "
+                           "(--countUnit fragment is an error), because fragments are "
+                           "counted from primary alignments only.")
     filt.add_argument("--blackListFileName", "-bl", default=None,
                       help="BED or GTF (plain, gzip or bzip2) of regions whose bins are set to "
-                           "zero (coverage-mask), or whose fragments are dropped with "
+                           "zero (coverage-mask), or whose reads or fragments are dropped with "
                            "--filterByOverlap. Strand (column 6): see --featureTouchStrand.")
     filt.add_argument("--whiteListFileName", "-wl", default=None,
                       help="BED or GTF (plain, gzip or bzip2) of regions to keep; coverage "
-                           "elsewhere is zeroed (coverage-mask), or only fragments "
+                           "elsewhere is zeroed (coverage-mask), or only reads or fragments "
                            "touching them are kept with --filterByOverlap.")
     filt.add_argument("--featureTouchStrand", choices=["ignore", "sense", "antisense"],
                       default=None,
@@ -442,20 +472,18 @@ def parse_arguments():
                            "forward|reverse, otherwise 'ignore' ('sense'/'antisense' "
                            "need --strandedness).")
     filt.add_argument("--filterByOverlap", action="store_true",
-                      help="Filter whole reads/pairs by whether they *touch* the region "
-                           "set (splice-aware, on aligned blocks), instead of masking "
-                           "bins: keep only fragments touching --whiteListFileName and/or "
-                           "drop fragments touching --blackListFileName. Pair-aware "
-                           "(decision on the union of eligible mates after all "
-                           "per-alignment filters; a rejected mate neither drives "
-                           "the decision nor gains coverage). E.g. intron BED + "
-                           "--whiteListFileName --filterByOverlap = nascent-RNA coverage.")
-    filt.add_argument("--filterByOverlapHalo", type=nonnegative_int, default=None,
-                      help="Optional extra query padding in bases (default: automatic "
-                           "10 kb mate prefetch). The effective prefetch is always "
-                           "at least --maxFragmentLength when that limit is set. "
-                           "Pair-aware filtering is exact without padding; this "
-                           "legacy tuning option does not change the result.")
+                      help="Keep or drop whole units by whether they *touch* the region "
+                           "sets (splice-aware, on aligned blocks, even by one base) "
+                           "instead of masking bins: keep only those touching "
+                           "--whiteListFileName and/or drop those touching "
+                           "--blackListFileName. A proper pair is kept or dropped as a "
+                           "whole, by the union of both mates' aligned blocks; every "
+                           "other alignment (improper pairs, lone mates, single reads, "
+                           "secondary and supplementary alignments) by its own blocks. "
+                           "The same in both --countUnit values. E.g. intron BED + "
+                           "--whiteListFileName --filterByOverlap = nascent-RNA "
+                           "coverage. To filter each read on its own, use samtools "
+                           "view -L first.")
 
     strand = p.add_argument_group("Strand")
     strand.add_argument("--strandedness", default="none",
@@ -464,7 +492,8 @@ def parse_arguments():
                              "forward: read1 is sense (featureCounts -s1, salmon ISF, "
                              "HISAT FR). reverse: read2 is sense (featureCounts -s2, "
                              "salmon ISR, HISAT RF). file=BED infers the library "
-                             "type from user-supplied stranded genes.")
+                             "type from user-supplied stranded genes, from reads "
+                             "with MAPQ of at least 10 (or --minMappingQuality).")
     strand.add_argument("--filterRNAstrand", choices=["none", "forward", "reverse", "split"],
                         default="none",
                         help="Output the forward/reverse transcript strand, or 'split' "
@@ -486,12 +515,13 @@ def parse_arguments():
                       default="library",
                       help="For CPM and RPKM, 'library' (default) uses library size "
                            "from the BAM index (with --countUnit fragment, an exact "
-                           "count of fragments: a proper pair with both mates mapped "
+                           "count of fragments: a primary pair with both mates mapped "
                            "counts once), "
                            "independent of filters and shared across strand outputs "
                            "(the correct, comparable normalization). 'filtered': "
-                           "post-filter read (or fragment) count (legacy, "
-                           "strand-dependent). "
+                           "post-filter read (or fragment) count, counting only those "
+                           "that put at least one base on the track after the "
+                           "blacklist and whitelist masks (legacy, strand-dependent). "
                            "BPM instead uses its pooled placed-bin sum.")
     norm.add_argument("--exactScaling", action="store_true",
                       help="For CPM and RPKM with the library denominator, count the "
@@ -560,6 +590,8 @@ def main(args=None):
             not _is_cram(ns.bam),
             '--referenceFasta is unused for BAM/SAM input', 'warning'),
     ])
+    if not _is_cram(args.bam):
+        args.referenceFasta = None
     reference = native_path(args.referenceFasta) if args.referenceFasta else ''
     if args.referenceFasta and not os.path.isfile(args.referenceFasta + '.fai'):
         parser.error('--referenceFasta needs an index: %s.fai not found '
@@ -595,8 +627,10 @@ def main(args=None):
 
     # --- translate options ---
     if args.strandedness.lower().startswith("file="):
+        # Multimappers (MAPQ < 10, e.g. rRNA reads on ORFs inside a repeat)
+        # never decide the library type; the tracks still count them.
         strandedness = _infer_strandedness(args.bam, args.strandedness[5:],
-                                           args.minMappingQuality, _coverage, reference,
+                                           max(args.minMappingQuality, 10), _coverage, reference,
                                            args.ignoreDuplicates,
                                            args.samFlagInclude,
                                            args.samFlagExclude)
@@ -618,8 +652,6 @@ def main(args=None):
 
     if args.filterByOverlap and not (args.blackListFileName or args.whiteListFileName):
         sys.exit("--filterByOverlap needs --whiteListFileName and/or --blackListFileName.")
-    if args.filterByOverlapHalo is not None and not args.filterByOverlap:
-        sys.exit("--filterByOverlapHalo requires --filterByOverlap.")
     touch_strand = args.featureTouchStrand
     if touch_strand is None:
         touch_strand = "ignore" if strandedness == "none" else "sense"
@@ -629,22 +661,40 @@ def main(args=None):
     resolved_options = run_options.resolve_run_options(args)
     threads = resolved_options.threads
 
+    count_unit = resolved_options.count_unit
+    two_ends = False
+    collapse = _COLLAPSE[args.collapse]
+    # Unstranded, a fragment has two ends and no 5'/3' end; each read has its own.
+    end_needs_reads = collapse in ('5prime', '3prime') and strandedness == 'none'
+    if args.filterMode == 'deeptools':
+        if count_unit == 'fragment':
+            sys.exit("--filterMode deeptools counts reads: use --countUnit read or auto "
+                     "(fragments are counted from primary alignments only).")
+        count_unit = 'read'
+    elif count_unit == 'auto':
+        # Counting reads for an unstranded end gives a paired BAM two marks per fragment.
+        two_ends = end_needs_reads
+        count_unit = ('fragment' if (args.extendReads or collapse != 'none')
+                      and not end_needs_reads else 'read')
+    elif count_unit == 'fragment' and end_needs_reads:
+        given = ("--countUnit fragment" if args.countUnit else
+                 "the stored default 'deeptoolsr options --countUnit fragment'")
+        sys.exit("--collapse %s with %s needs --strandedness forward|reverse: an "
+                 "unstranded fragment has no %s end. Use --countUnit read (each read's "
+                 "own end) or --collapse center." % (collapse, given, collapse[0] + "'"))
+
     # extendReads: -1 sentinel (flag with no value) -> infer median fragment length.
     extend_reads = args.extendReads
     if extend_reads == -1:
-        extend_reads = int(_estimate_fragment_length(args.bam, _coverage, reference))
-
-    count_unit = resolved_options.count_unit
-    if count_unit == 'auto':
-        count_unit = ('fragment' if args.extendReads or args.collapse != 'none'
-                      else 'read')
+        extend_reads = int(_estimate_fragment_length(args.bam, _coverage, reference, threads))
 
     blacklist = whitelist = None
     resolved_ignore = args.ignoreForNormalization
     if (args.blackListFileName or args.whiteListFileName or
             args.ignoreForNormalization):
         chroms = {t["name"] for t in
-                  _coverage.bam_index_stats(native_path(args.bam), reference)["targets"]}
+                  _coverage.bam_index_stats(native_path(args.bam), reference,
+                                            counts=False)["targets"]}
         if args.blackListFileName:
             blacklist = _parse_blacklist(args.blackListFileName, chroms)
         if args.whiteListFileName:
@@ -674,7 +724,7 @@ def main(args=None):
         temp_reverse = ''
         if args.filterRNAstrand == "split":
             temp_reverse = outputs.stage(out_reverse, '.coverage.tmp')
-        lists_emptied = _coverage.bam_coverage_bigwig(
+        result = _coverage.bam_coverage_bigwig(
             native_path(args.bam), native_path(temp_forward),
             native_path(temp_reverse) if temp_reverse else '', out_format,
             bin_size=args.binSize,
@@ -690,8 +740,9 @@ def main(args=None):
             skip_introns=args.skipIntrons,
             strandedness=strandedness,
             filter_rna_strand=args.filterRNAstrand,
-            collapse=_COLLAPSE[args.collapse],
+            collapse=collapse,
             collapsed_length=args.collapsedLength,
+            edge_gaps=args.edgeGaps,
             count_unit=count_unit,
             blacklist=blacklist,
             whitelist=whitelist,
@@ -706,11 +757,16 @@ def main(args=None):
             compression_level=args.compressionLevel,
             filter_by_overlap=args.filterByOverlap,
             feature_touch_strand=touch_strand,
-            filter_by_overlap_halo=(-1 if args.filterByOverlapHalo is None
-                                    else args.filterByOverlapHalo),
             reference_fasta=reference)
 
-    if lists_emptied:
+    if two_ends and result["paired"]:
+        sys.stderr.write(
+            "WARNING: --collapse {0} without --strandedness counts reads: each read marks "
+            "its own {1} end, as deepTools --Offset. A pair gives two marks (5prime: both "
+            "ends of its fragment; 3prime: the inner ends of its two reads), and CPM and "
+            "RPKM count both reads. Set --strandedness to mark one "
+            "end per fragment, or choose --countUnit read\n".format(collapse, collapse[0] + "'"))
+    if result["lists_emptied"]:
         lists = " and ".join(
             "{} {}".format(option, path) for option, path in (
                 ("--blackListFileName", args.blackListFileName),

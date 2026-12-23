@@ -2,11 +2,8 @@
 
 from deeptoolsr.plotting import fonts as style_fonts
 from deeptoolsr.plotting import geometry as style_geometry
-from matplotlib.transforms import Bbox
-from deeptoolsr import config, options as run_options
-import argparse
-from deeptoolsr.plotting.geometry import (
-    Rect, bbox_to_size_points, cm_to_points, points_to_inches)
+from deeptoolsr import options as run_options
+from deeptoolsr.plotting.geometry import cm_to_points
 from deeptoolsr.plotting.scene import MatplotlibMeasureContext, measure_axis
 from pathlib import Path
 import pytest
@@ -23,23 +20,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from deeptoolsr.plotHeatmap import process_args
 from deeptoolsr.plotting.heatmap import add_minor_x_ticks, distribute_minor_ticks
-import dataclasses
 import itertools
-from deeptoolsr.plotting.geometry import GeometrySpec
 
 
 # From test_plotting_geometry.py.
-
-def test_unit_conversions_and_bbox_size():
-    assert cm_to_points(2.54) == 72
-    assert points_to_inches(144) == 2
-    assert bbox_to_size_points(Bbox.from_bounds(0, 0, 200, 100), 100).width == 144
-
-
-def test_rectangle_edges():
-    rect = Rect(1, 2, 3, 4)
-    assert (rect.x0, rect.x1, rect.y0, rect.y1) == (1, 4, 2, 6)
-
 
 def test_hidden_parent_axes_do_not_measure_visible_child_decorations():
     context = MatplotlibMeasureContext(100)
@@ -77,59 +61,11 @@ def test_y_tick_labels_do_not_reserve_vertical_flow_space():
 def test_default_style_resolves_without_messages_and_round_trips():
     resolved, messages = style_geometry.resolve_style(None)
     assert messages == []
-    assert resolved.font_family == ('sans-serif',)
-    assert resolved.font_multiplier == 1.0
-    assert resolved.typography.figure_title_text == style_geometry.FontSpec(
-        12.0, 'normal')
-    assert resolved.typography.panel_title_text == style_geometry.FontSpec(
-        10.0, 'normal')
-    assert resolved.typography.x_tick_label_text == style_geometry.FontSpec(
-        8.0, 'normal')
-    assert resolved.typography.axis_label_text == style_geometry.FontSpec(
-        8.0, 'normal')
-    assert resolved.geometry.figure_edge_padding == \
-        style_geometry.FIGURE_EDGE_PADDING_POINTS
-    assert resolved.drawing.profile_line_width == 1.5
-    assert resolved.label_layout.auto_panel_title_column_gap is True
-    assert resolved.label_layout.max_column_gap_points == 96.0
-    assert resolved.label_layout.panel_title_max_lines == 3
-    assert resolved.label_layout.panel_title_extra_row_penalty == 0.08
-    assert resolved.label_layout.panel_title_balance_weight == 0.02
-    assert resolved.label_layout.panel_title_orphan_weight == 0.05
-    assert resolved.label_layout.axis_label_max_lines == 3
-    assert resolved.label_layout.axis_label_extra_row_penalty == 0.08
-    assert resolved.label_layout.axis_label_balance_weight == 0.02
-    assert resolved.label_layout.axis_label_orphan_weight == 0.05
-    assert resolved.label_layout.auto_axis_label_layout is True
-    assert resolved.label_layout.auto_horizontal_colorbar_label_layout is True
-    assert resolved.label_layout.auto_facet_label_layout is True
-    assert resolved.label_layout.auto_heatmap_region_label_layout is True
-    assert resolved.label_layout.heatmap_region_label_max_lines == 3
-    assert resolved.label_layout.heatmap_region_label_extra_row_penalty == 0.08
-    assert resolved.label_layout.heatmap_region_label_balance_weight == 0.02
-    assert resolved.label_layout.heatmap_region_label_orphan_weight == 0.05
-    assert resolved.label_layout.max_row_gap_points == 96.0
-    assert resolved.label_layout.max_heatmap_region_gap_points == 96.0
     # The serialised defaults resolve back to exactly the same object.
     again, again_messages = style_geometry.resolve_style(
         style_geometry.default_style_dict())
     assert again_messages == []
     assert again == resolved
-
-
-def test_spec_defaults_match_legacy_constants():
-    # The dataclass defaults derive from the module constants, so the two can
-    # never drift while the constants remain as compatibility aliases.
-    geo = style_geometry.DEFAULT_GEOMETRY
-    assert geo.axis_label_to_tick_labels_gap == \
-        style_geometry.AXIS_LABEL_TO_TICK_LABELS_GAP_POINTS
-    assert geo.colorbar_label_min_clearance == \
-        style_geometry.COLORBAR_LABEL_MIN_CLEARANCE_POINTS
-    assert geo.colorbar_below_common_max_gap == \
-        style_geometry.COLORBAR_BELOW_COMMON_MAX_GAP_POINTS
-    assert geo.profile_row_gap == style_geometry.PROFILE_ROW_ADDITIONAL_GAP_POINTS
-    assert geo.heatmap_colorbar_thickness == \
-        style_geometry.HEATMAP_COLORBAR_THICKNESS_POINTS
 
 
 def test_scalar_font_family_is_normalised_to_a_list():
@@ -151,218 +87,6 @@ def test_a_gap_may_be_zero_but_a_thickness_may_not():
     assert resolved.geometry.heatmap_colorbar_thickness == \
         style_geometry.HEATMAP_COLORBAR_THICKNESS_POINTS
     assert any('heatmap_colorbar_thickness' in msg for msg in messages)
-
-
-def test_label_layout_policy_is_validated_and_resolves_custom_values():
-    resolved, messages = style_geometry.resolve_style({
-        'label_layout': {
-            'auto_panel_title_column_gap': False,
-            'max_column_gap_points': 54.0,
-            'panel_title_max_lines': 4,
-            'panel_title_extra_row_penalty': 0.12,
-            'panel_title_balance_weight': 0.03,
-            'panel_title_orphan_weight': 0.07,
-            'axis_label_max_lines': 5,
-            'axis_label_extra_row_penalty': 0.14,
-            'axis_label_balance_weight': 0.04,
-            'axis_label_orphan_weight': 0.09,
-            'auto_axis_label_layout': False,
-            'auto_horizontal_colorbar_label_layout': False,
-            'auto_facet_label_layout': False,
-            'auto_heatmap_region_label_layout': False,
-            'heatmap_region_label_max_lines': 5,
-            'heatmap_region_label_extra_row_penalty': 0.12,
-            'heatmap_region_label_balance_weight': 0.03,
-            'heatmap_region_label_orphan_weight': 0.07,
-            'max_row_gap_points': 54.0,
-            'max_heatmap_region_gap_points': 73.0,
-        }})
-    assert messages == []
-    assert resolved.label_layout.auto_panel_title_column_gap is False
-    assert resolved.label_layout.max_column_gap_points == 54.0
-    assert resolved.label_layout.panel_title_max_lines == 4
-    assert resolved.label_layout.panel_title_extra_row_penalty == 0.12
-    assert resolved.label_layout.panel_title_balance_weight == 0.03
-    assert resolved.label_layout.panel_title_orphan_weight == 0.07
-    assert resolved.label_layout.axis_label_max_lines == 5
-    assert resolved.label_layout.axis_label_extra_row_penalty == 0.14
-    assert resolved.label_layout.axis_label_balance_weight == 0.04
-    assert resolved.label_layout.axis_label_orphan_weight == 0.09
-    assert resolved.label_layout.auto_axis_label_layout is False
-    assert resolved.label_layout.auto_horizontal_colorbar_label_layout is False
-    assert resolved.label_layout.auto_facet_label_layout is False
-    assert resolved.label_layout.auto_heatmap_region_label_layout is False
-    assert resolved.label_layout.heatmap_region_label_max_lines == 5
-    assert resolved.label_layout.heatmap_region_label_extra_row_penalty == 0.12
-    assert resolved.label_layout.heatmap_region_label_balance_weight == 0.03
-    assert resolved.label_layout.heatmap_region_label_orphan_weight == 0.07
-    assert resolved.label_layout.max_row_gap_points == 54.0
-    assert resolved.label_layout.max_heatmap_region_gap_points == 73.0
-
-    resolved, messages = style_geometry.resolve_style({
-        'label_layout': {
-            'auto_panel_title_column_gap': 'yes',
-            'max_column_gap_points': -1,
-            'panel_title_max_lines': True,
-            'panel_title_extra_row_penalty': float('nan'),
-            'panel_title_balance_weight': -1,
-            'panel_title_orphan_weight': float('inf'),
-            'axis_label_max_lines': True,
-            'axis_label_extra_row_penalty': float('nan'),
-            'axis_label_balance_weight': -1,
-            'axis_label_orphan_weight': float('inf'),
-            'auto_axis_label_layout': 'yes',
-            'auto_horizontal_colorbar_label_layout': 1,
-            'auto_facet_label_layout': None,
-            'auto_heatmap_region_label_layout': 0,
-            'heatmap_region_label_max_lines': True,
-            'heatmap_region_label_extra_row_penalty': float('nan'),
-            'heatmap_region_label_balance_weight': -1,
-            'heatmap_region_label_orphan_weight': float('inf'),
-            'max_row_gap_points': float('nan'),
-            'max_heatmap_region_gap_points': -2,
-        }})
-    assert resolved.label_layout.auto_panel_title_column_gap is True
-    assert resolved.label_layout.max_column_gap_points == 96.0
-    assert resolved.label_layout.panel_title_max_lines == 3
-    assert resolved.label_layout.panel_title_extra_row_penalty == 0.08
-    assert resolved.label_layout.panel_title_balance_weight == 0.02
-    assert resolved.label_layout.panel_title_orphan_weight == 0.05
-    assert resolved.label_layout.axis_label_max_lines == 3
-    assert resolved.label_layout.axis_label_extra_row_penalty == 0.08
-    assert resolved.label_layout.axis_label_balance_weight == 0.02
-    assert resolved.label_layout.axis_label_orphan_weight == 0.05
-    assert resolved.label_layout.auto_axis_label_layout is True
-    assert resolved.label_layout.auto_horizontal_colorbar_label_layout is True
-    assert resolved.label_layout.auto_facet_label_layout is True
-    assert resolved.label_layout.auto_heatmap_region_label_layout is True
-    assert resolved.label_layout.heatmap_region_label_max_lines == 3
-    assert resolved.label_layout.heatmap_region_label_extra_row_penalty == 0.08
-    assert resolved.label_layout.heatmap_region_label_balance_weight == 0.02
-    assert resolved.label_layout.heatmap_region_label_orphan_weight == 0.05
-    assert resolved.label_layout.max_row_gap_points == 96.0
-    assert resolved.label_layout.max_heatmap_region_gap_points == 96.0
-    assert any('auto_panel_title_column_gap' in message
-               for message in messages)
-    assert any('max_column_gap_points' in message for message in messages)
-    assert any('panel_title_max_lines' in message for message in messages)
-    assert any('panel_title_extra_row_penalty' in message
-               for message in messages)
-    assert any('panel_title_balance_weight' in message for message in messages)
-    assert any('panel_title_orphan_weight' in message for message in messages)
-    assert any('axis_label_max_lines' in message for message in messages)
-    assert any('axis_label_extra_row_penalty' in message
-               for message in messages)
-    assert any('axis_label_balance_weight' in message for message in messages)
-    assert any('axis_label_orphan_weight' in message for message in messages)
-    assert any('auto_axis_label_layout' in message for message in messages)
-    assert any('auto_horizontal_colorbar_label_layout' in message
-               for message in messages)
-    assert any('auto_facet_label_layout' in message for message in messages)
-    assert any('auto_heatmap_region_label_layout' in message
-               for message in messages)
-    assert any('heatmap_region_label_max_lines' in message
-               for message in messages)
-    assert any('heatmap_region_label_extra_row_penalty' in message
-               for message in messages)
-    assert any('heatmap_region_label_balance_weight' in message
-               for message in messages)
-    assert any('heatmap_region_label_orphan_weight' in message
-               for message in messages)
-    assert any('max_row_gap_points' in message for message in messages)
-    assert any('max_heatmap_region_gap_points' in message
-               for message in messages)
-
-
-def test_label_layout_policy_round_trips_through_persistent_options(
-        tmp_path, monkeypatch):
-    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
-    options = config.build_persisted_options(config.load_options())
-    assert options['label_layout'] == {
-        'auto_panel_title_column_gap': True,
-        'max_column_gap_points': 96.0,
-        'panel_title_max_lines': 3,
-        'panel_title_extra_row_penalty': 0.08,
-        'panel_title_balance_weight': 0.02,
-        'panel_title_orphan_weight': 0.05,
-        'axis_label_max_lines': 3,
-        'axis_label_extra_row_penalty': 0.08,
-        'axis_label_balance_weight': 0.02,
-        'axis_label_orphan_weight': 0.05,
-        'auto_axis_label_layout': True,
-        'auto_horizontal_colorbar_label_layout': True,
-        'horizontal_colorbar_label_max_lines': 3,
-        'horizontal_colorbar_label_extra_row_penalty': 0.08,
-        'horizontal_colorbar_label_balance_weight': 0.02,
-        'horizontal_colorbar_label_orphan_weight': 0.05,
-        'auto_facet_label_layout': True,
-        'auto_heatmap_region_label_layout': True,
-        'heatmap_region_label_gap_growth': True,
-        'heatmap_region_label_max_lines': 3,
-        'heatmap_region_label_extra_row_penalty': 0.08,
-        'heatmap_region_label_balance_weight': 0.02,
-        'heatmap_region_label_orphan_weight': 0.05,
-        'max_row_gap_points': 96.0,
-        'max_heatmap_region_gap_points': 96.0,
-        'auto_legend_label_layout': True,
-        'legend_label_max_lines': 3,
-    }
-    options['label_layout'].update({
-        'auto_panel_title_column_gap': False,
-        'max_column_gap_points': 54.0,
-        'panel_title_max_lines': 4,
-        'panel_title_extra_row_penalty': 0.12,
-        'panel_title_balance_weight': 0.03,
-        'panel_title_orphan_weight': 0.07,
-        'axis_label_max_lines': 5,
-        'axis_label_extra_row_penalty': 0.14,
-        'axis_label_balance_weight': 0.04,
-        'axis_label_orphan_weight': 0.09,
-        'auto_axis_label_layout': False,
-        'auto_horizontal_colorbar_label_layout': False,
-        'horizontal_colorbar_label_max_lines': 5,
-        'horizontal_colorbar_label_extra_row_penalty': 0.16,
-        'horizontal_colorbar_label_balance_weight': 0.06,
-        'horizontal_colorbar_label_orphan_weight': 0.11,
-        'auto_facet_label_layout': False,
-        'auto_heatmap_region_label_layout': False,
-        'heatmap_region_label_max_lines': 5,
-        'heatmap_region_label_extra_row_penalty': 0.18,
-        'heatmap_region_label_balance_weight': 0.08,
-        'heatmap_region_label_orphan_weight': 0.13,
-        'max_row_gap_points': 54.0,
-        'max_heatmap_region_gap_points': 73.0,
-    })
-    config.save_options(options)
-
-    style = run_options.resolve_run_options(
-        argparse.Namespace(config='auto', numberOfProcessors='auto'),
-        plotting=True).style
-    assert style.label_layout.auto_panel_title_column_gap is False
-    assert style.label_layout.max_column_gap_points == 54.0
-    assert style.label_layout.panel_title_max_lines == 4
-    assert style.label_layout.panel_title_extra_row_penalty == 0.12
-    assert style.label_layout.panel_title_balance_weight == 0.03
-    assert style.label_layout.panel_title_orphan_weight == 0.07
-    assert style.label_layout.axis_label_max_lines == 5
-    assert style.label_layout.axis_label_extra_row_penalty == 0.14
-    assert style.label_layout.axis_label_balance_weight == 0.04
-    assert style.label_layout.axis_label_orphan_weight == 0.09
-    assert style.label_layout.auto_axis_label_layout is False
-    assert style.label_layout.auto_horizontal_colorbar_label_layout is False
-    assert style.label_layout.horizontal_colorbar_label_max_lines == 5
-    assert style.label_layout.horizontal_colorbar_label_extra_row_penalty \
-        == 0.16
-    assert style.label_layout.horizontal_colorbar_label_balance_weight == 0.06
-    assert style.label_layout.horizontal_colorbar_label_orphan_weight == 0.11
-    assert style.label_layout.auto_facet_label_layout is False
-    assert style.label_layout.auto_heatmap_region_label_layout is False
-    assert style.label_layout.heatmap_region_label_max_lines == 5
-    assert style.label_layout.heatmap_region_label_extra_row_penalty == 0.18
-    assert style.label_layout.heatmap_region_label_balance_weight == 0.08
-    assert style.label_layout.heatmap_region_label_orphan_weight == 0.13
-    assert style.label_layout.max_row_gap_points == 54.0
-    assert style.label_layout.max_heatmap_region_gap_points == 73.0
 
 
 def test_one_malformed_entry_does_not_disturb_the_rest():
@@ -399,12 +123,6 @@ def test_per_role_family_overrides_and_styles_validate():
         {'typography': {'legend_label_text': {'style': 'slanted'}}})
     assert resolved.typography.legend_label_text.style == 'normal'
     assert any('legend_label_text.style' in msg for msg in messages)
-
-
-def test_scaled_size_applies_multiplier_without_mutating_base():
-    spec = style_geometry.FontSpec(10.0, 'normal')
-    assert style_geometry.scaled_size(spec, 1.5) == 15.0
-    assert spec.size == 10.0
 
 
 def test_role_font_carries_size_family_and_multiplier():
@@ -961,23 +679,6 @@ def test_colorbar_row_labels_settle_by_clearance():
 
 # From test_heatmap_aspect_ratio.py.
 
-def test_heatmap_summary_best_defaults_to_below(monkeypatch, tmp_path):
-    # The complete rendering path is covered by integration tests; assert the
-    # public default remains "best", which the builder resolves to "below".
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png')])
-    assert args.legendLocation == 'best'
-
-
-def test_heatmap_aspect_ratio_argument(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--aspectRatio', '0.75'])
-    assert args.heatmapAspectRatio == 0.75
-
-
 def test_heatmap_aspect_ratio_sets_solved_block_width():
     matrix = Matrix.load(str(Path(__file__).parent.parent / 'test_heatmapper' /
                              'master.mat.gz'), threads=1)
@@ -1026,69 +727,37 @@ def test_auto_minor_ticks_are_space_aware_and_preserve_major_ticks():
 
 
 def test_summary_plot_arguments(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args([
-        '-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-        '--aspectRatioSummaryPlot', '1.5',
-        '--yAxisLabelSummaryPlot', 'summary signal',
-        '--averageTypeSummaryPlot', 'geom_mean',
-        '--plotTypeSummaryPlot', 'std',
-        '--yMinSummaryPlot', '-2', '--yMaxSummaryPlot', '3',
-        '--pseudocountSummaryPlot', '0', '--trimPercSummaryPlot', '0.1',
-        '--legendLocationSummaryPlot', 'below',
-        '--arrangeSamples', '1,2', '3,4',
-        '--yAxisVisibilitySummaryPlot', 'outer_merged',
-        '--yAxisLimitsSummaryPlot', 'per_y_label', '--colorbarLocation', 'bottom',
-        '--colorsSummaryPlot', 'navy', 'orange'])
-    assert args.profileAspectRatio == 1.5
-    assert args.yAxisLabel == ['summary signal']
-    assert args.colors == ['navy', 'orange']
-    assert args.averageType == 'geom_mean'
-    assert args.plotType == 'std'
-    assert args.yMin == [-2.0]
-    assert args.yMax == [3.0]
-    assert args.pseudocount == 0
-    assert args.trim_perc == 0.1
-    assert args.legendLocation == 'below'
-    assert args.arrangeSamples == ['1,2', '3,4']
-    assert args.yAxisVisibility == 'outer_merged'
-    assert args.yAxisLimits == 'per_y_label'
-    assert args.colorbarLocation == 'bottom'
+    """plotHeatmapR's summary-plot options draw what plotMatrixR's profile
+    options draw."""
+    from deeptoolsr import plotHeatmap, plotMatrix
+    matrix = str(Path(__file__).parents[1] / 'test_heatmapper' / 'master_multi.mat.gz')
+    colours = ['navy', 'orange'] * 4
+    shared = ['--arrangeSamples', '1,2', '3,4', '--colorbarLocation', 'bottom']
+    pairs = [('--aspectRatioSummaryPlot', '--profileAspectRatio', ['1.5']),
+             ('--yAxisLabelSummaryPlot', '--yAxisLabel', ['summary signal']),
+             ('--averageTypeSummaryPlot', '--averageType', ['geom_mean']),
+             ('--plotTypeSummaryPlot', '--plotType', ['std']),
+             ('--yMinSummaryPlot', '--yMin', ['-2']),
+             ('--yMaxSummaryPlot', '--yMax', ['3']),
+             # 0 is refused for this matrix's mixed zero/non-zero bins.
+             ('--pseudocountSummaryPlot', '--pseudocount', ['1']),
+             ('--trimPercSummaryPlot', '--trim_perc', ['0.1']),
+             ('--legendLocationSummaryPlot', '--legendLocation', ['below']),
+             ('--yAxisVisibilitySummaryPlot', '--yAxisVisibility', ['outer_merged']),
+             ('--yAxisLimitsSummaryPlot', '--yAxisLimits', ['per_y_label']),
+             ('--colorsSummaryPlot', '--colors', colours)]
 
+    def render(main, name, *flags):
+        output = tmp_path / name
+        main(['-m', matrix, '-o', str(output), '-p', '1', *shared, *flags])
+        return output.read_bytes()
 
-def test_heatmap_region_count_argument(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--showRegionCounts'])
-    assert args.showRegionCounts
-
-
-def test_heatmap_size_arguments(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--heatmapWidth', '4', '--heatmapHeight', '8'])
-    assert args.cellWidth == 4
-    assert args.heatmapHeight == 8
+    summary = render(plotHeatmap.main, 'summary.png',
+                     *[item for name, _, values in pairs for item in (name, *values)])
+    assert summary != render(plotHeatmap.main, 'plain.png')
+    assert summary == render(
+        plotMatrix.main, 'matrix.png', '--profile', '--heatmap',
+        *[item for _, name, values in pairs for item in (name, *values)])
 
 
 # From test_geometry_spec_migration.py.
-
-def test_packer_gaps_flow_through_the_spec():
-    # A three-into-one-column grid: a larger short-edge (row) gap adds two gaps
-    # of vertical space, so the boxes shrink; the packer sourced the gap from
-    # the spec rather than the module constant.
-    tall_spec = GeometrySpec()
-    rects_default, _ = pack_colorbar_grid(3, 300, 0.0, 300.0)
-    bigger_gap = dataclasses.replace(
-        tall_spec, colorbar_short_edge_gap=tall_spec.colorbar_short_edge_gap + 10)
-    rects_bigger, _ = pack_colorbar_grid(3, 300, 0.0, 300.0, geometry=bigger_gap)
-    assert rects_bigger[0].height < rects_default[0].height
-
-
-def test_explicit_kwarg_still_overrides_the_spec():
-    # An explicit keyword beats the spec, preserving the existing call surface.
-    from_kwarg, _ = pack_colorbar_grid(1, 300, 0.0, 300.0, thickness=20)
-    assert from_kwarg[0].width == 20

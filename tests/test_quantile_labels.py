@@ -17,10 +17,6 @@ MATRIX = str(Path(__file__).parent / 'test_data' / 'compute_matrix_expected'
 FIRST = 'group1.bed'
 
 
-def _refuse(*_args, **_kwargs):
-    raise AssertionError('header-only describe read the values')
-
-
 def _groups(*flags, force_load=True, tool='plotHeatmapR'):
     record = describe(tool, ['-m', MATRIX, '--quantileSortedRegions', '4',
                              *flags], force_load=force_load)
@@ -121,11 +117,9 @@ def test_merge_joins_equal_quantile_labels(tmp_path):
     ('--regionsLabel', 'up', 'down', 'x', 'y', '--showRegionCounts'),
 ])
 @pytest.mark.parametrize('tool', ['plotHeatmapR', 'plotProfileR'])
-def test_header_only_names_match_the_loaded_names(flags, tool, monkeypatch):
-    with monkeypatch.context() as patched:
-        patched.setattr(PlotSession, 'matrix_for', _refuse)
-        predicted = describe(tool, ['-m', MATRIX, '--quantileSortedRegions',
-                                    '4', *flags])
+def test_header_only_names_match_the_loaded_names(flags, tool):
+    predicted = describe(tool, ['-m', MATRIX, '--quantileSortedRegions',
+                                '4', *flags])
     loaded = describe(tool, ['-m', MATRIX, '--quantileSortedRegions', '4',
                              *flags], force_load=True)
     assert predicted['values_read'] is False

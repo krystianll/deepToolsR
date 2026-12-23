@@ -39,6 +39,12 @@ _EMERGENCY_BOUNDARY_CAP = 64
 # weighted balance and orphan costs, so the preferred break wins whenever the
 # geometry ties, yet stays far below any real gap saving.
 _PREFERRED_BREAK_PENALTY = 0.1
+# A break after a hyphen costs more than one at a space: as much as a full
+# orphan (weight 0.05) or 2.5 full balance penalties (weight 0.02), yet below
+# an extra line (0.08) and a preferred break (0.1), so a hyphen break still
+# wins when it is the only fit or clearly better balanced.
+_HYPHEN_BREAK_PENALTY = 0.05
+_HYPHENS = frozenset("-\u2010")
 # Joins the two sides of a flowed preferred break, as series titles do.
 _PREFERRED_BREAK_SEPARATOR = " \u2014 "
 _MATH_PLACEHOLDER = "\ufffc"
@@ -874,8 +880,11 @@ def _soft_breaks(line_segments, line_measure=None):
             {source_offsets[value] for value in bracketed} |
             {position for position in emergency_positions
              if position not in normal_positions}))
-        legal_breaks.extend((segment_index, position, 0.0)
-                            for position in sorted(normal_positions))
+        legal_breaks.extend(
+            (segment_index, position,
+             _HYPHEN_BREAK_PENALTY if line[position - 1] in _HYPHENS
+             else 0.0)
+            for position in sorted(normal_positions))
         emergency_breaks.extend((segment_index, position,
                                  _EMERGENCY_BREAK_PENALTY)
                                 for position in emergency_positions)
@@ -1093,7 +1102,8 @@ def generate_label_candidates(
     boundaries = _soft_breaks(line_segments, measured_line)
     maximum_soft_breaks = min(max_lines - mandatory_lines, len(boundaries))
     budgets = _stratum_budgets(maximum_soft_breaks, candidate_cap)
-    legal_count = sum(penalty == 0.0 for _, _, penalty in boundaries)
+    legal_count = sum(penalty < _EMERGENCY_BREAK_PENALTY
+                      for _, _, penalty in boundaries)
     emergency_count = len(boundaries) - legal_count
 
     candidates = []

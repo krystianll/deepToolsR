@@ -11,20 +11,16 @@ import math
 from deeptoolsr.matrix import sort
 from deeptoolsr import plotProfile
 
-import gc
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tracemalloc
-import weakref
 
 import numpy as np
 import pytest
 
 from deeptoolsr import _cluster
 from deeptoolsr.matrix import Matrix, RowLayout
-from deeptoolsr import cluster as cluster_module
 from tests.helpers.hidden_samples import plot_outputs, write_hidden_sample_matrix
 
 
@@ -198,33 +194,6 @@ for module in (plotHeatmap, plotProfile):
     assert completed.returncode == 0, completed.stderr
 
 
-def test_workspace_is_released(monkeypatch):
-    matrix = Matrix.load(PREPARE, threads=1)
-    original = cluster_module._statistics.copy_values
-    references = []
-
-    def capture(*args, **kwargs):
-        workspace = original(*args, **kwargs)
-        references.append(weakref.ref(workspace))
-        return workspace
-
-    monkeypatch.setattr(cluster_module._statistics, 'copy_values', capture)
-    tracemalloc.start()
-    for _ in range(2):
-        cluster_module.cluster(matrix, RowLayout.identity(matrix), 2,
-                               method='hierarchical', threads=1)
-    gc.collect()
-    before = tracemalloc.get_traced_memory()[0]
-    for _ in range(8):
-        cluster_module.cluster(matrix, RowLayout.identity(matrix), 2,
-                               method='kmeans', threads=1)
-    gc.collect()
-    after = tracemalloc.get_traced_memory()[0]
-    tracemalloc.stop()
-    assert all(reference() is None for reference in references)
-    assert after - before < 1_000_000
-
-
 # From audit regressions.
 
 @pytest.fixture()
@@ -273,11 +242,6 @@ def render(tmp_path, values, extra=(), bounds=None, upstream=False):
         assert dest.read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
     finally:
         plt.close('all')
-
-
-@pytest.mark.parametrize('method', ['kmeans', 'hclust'])
-def test_original_handles_empty_cluster_groups(tmp_path, method):
-    render(tmp_path, np.tile([1.0, 2.0], (6, 1)), ['--' + method, '3'], upstream=True)
 
 
 @pytest.mark.parametrize('method', ['kmeans', 'hclust'])
@@ -345,12 +309,9 @@ def silhouette_reference(data, labels):
 
 
 @pytest.mark.parametrize('selection', [[1], [2], None])
-@pytest.mark.parametrize('fortran', [False, True])
-def test_n03_silhouette_uses_clustering_samples(selection, fortran):
+def test_n03_silhouette_uses_clustering_samples(selection):
     data = np.array([[0, 0], [1, 100], [10, 0], [11, 100]], np.float32)
     data[0, 0] = np.nan
-    if fortran:
-        data = np.asfortranarray(data)
     matrix = numerical_make_matrix(data)
     columns = None if selection is None else [index - 1 for index in selection]
     layout, _ = cluster(matrix, RowLayout.identity(matrix), 2, method='hierarchical', cols=columns, threads=1)

@@ -9,8 +9,6 @@ from tests.helpers.bigwig import pyBigWig
 
 import json
 import os
-import io
-import sys
 
 import pytest
 
@@ -35,19 +33,6 @@ def test_plot_cli_matches_recorded_outputs(case, tmp_path):
     suffix = '.gz' if CASES[case][4] else '.txt'
     assert (tmp_path / (case + suffix)).read_bytes() == (
         HERE / (case + suffix)).read_bytes()
-
-
-def test_sort_notice_precedes_silhouette_notice(tmp_path, monkeypatch):
-    stream = io.StringIO()
-    monkeypatch.setattr(sys, 'stdout', stream)
-    monkeypatch.setattr(sys, 'stderr', stream)
-    plotHeatmap.main([
-        '-m', str(HERE / 'input.gz'), '-o', str(tmp_path / 'plot.png'),
-        '-p', '1', '--kmeans', '2', '--sortUsingSamples', '1',
-        '--silhouette'])
-    output = stream.getvalue()
-    assert output.index('Samples used for ordering') < (
-        output.index('The average silhouette score'))
 
 
 # From general audit regressions.

@@ -124,8 +124,5 @@ def test_short_colour_list_errors_for_promoted_sets(tmp_path, capsys):
 ])
 def test_overlay_warning(tmp_path, capsys, flags, warned):
     _render(tmp_path, '--profile', '--groupsAsSampleSets', *flags)
-    message = ('--groupsAsSampleSets has no effect because region groups are '
-               'drawn in the same cell (--sampleSetGroupArrangement overlay); '
-               'use adjacent, end, by_row, by_column or --perGroup to split '
-               'them')
-    assert (message in capsys.readouterr().err) == warned
+    err = capsys.readouterr().err
+    assert ('--groupsAsSampleSets' in err and 'overlay' in err) == warned

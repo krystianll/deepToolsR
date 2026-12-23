@@ -32,7 +32,8 @@ Data is never bundled: pass paths. Example:
 
 `run` appends one JSON line per run to WORKDIR/runs.jsonl (resumable: runs
 already recorded are skipped). `--only` selects benchmark groups
-(bamcov_chip, bamcov_chip_cram, rna, matrix, matrix_stranded, plot); `--tools` a subset of deepToolsR, 3.5.6,
+(bamcov_chip, bamcov_chip_cram, rna, collapse, fragments, chip_extend, chip_blacklist,
+matrix, matrix_stranded, plot); `--tools` a subset of deepToolsR, 3.5.6,
 4.0.0 (only the selected tools' --*-bin options are needed). Portable across
 macOS, Linux and Windows. Before every run the harness waits until the machine
 is idle (system CPU below --idle-cpu percent, no pytest/pip/cmake process) and
@@ -58,6 +59,8 @@ from pathlib import Path
 import psutil
 
 TOOLS = ("deepToolsR", "3.5.6", "4.0.0")
+GROUP_NAMES = ("bamcov_chip", "bamcov_chip_cram", "rna", "collapse", "fragments", "chip_extend",
+               "chip_blacklist", "matrix", "matrix_stranded", "plot")
 EXE = {  # tool -> command name map
     "deepToolsR": {"bamCoverage": "bamCoverageR", "computeMatrix": "computeMatrixR",
                    "plotHeatmap": "plotHeatmapR", "plotProfile": "plotProfileR",
@@ -198,7 +201,7 @@ def cases(args, w):
     chip, rna = args.chip_bam, args.rna_bam
     for bs in (50, 1):
         for p in (1, 4, 8):
-            for tool in TOOLS:
+            for tool in args.tools:
                 out = w / f"chip_bs{bs}" / f"{tool}_p{p}.bw"
                 cmd = [exe(args, tool, "bamCoverage"), "-b", chip, "-o", str(out),
                        "--binSize", str(bs), "--normalizeUsing", "CPM", "-p", str(p)]
@@ -211,7 +214,7 @@ def cases(args, w):
         if not crams[v]:
             continue
         for p in (1, 4, 8):
-            for tool in TOOLS:
+            for tool in args.tools:
                 out = w / f"chip_cram_{v}_bs{bs}" / f"{tool}_p{p}.bw"
                 cmd = [exe(args, tool, "bamCoverage"), "-b", crams[v], "-o", str(out),
                        "--binSize", str(bs), "--normalizeUsing", "CPM", "-p", str(p)]
@@ -222,7 +225,7 @@ def cases(args, w):
                     note = "reference from the CRAM @SQ UR: tag"
                 yield "bamcov_chip_cram", f"bamCoverage ChIP CRAM {v} bs{bs}", p, tool, [cmd], note, env
     for bs, p in ((bs, p) for bs in (10, 1) for p in (1, 4, 8)):
-        for tool in TOOLS:
+        for tool in args.tools:
             if tool == "3.5.6" and bs == 1 and p != 8:
                 continue  # owner decision: 3.5.6 bs1 RNA (two strand runs) at -p 8 only
             d = w / f"rna_bs{bs}"
@@ -238,12 +241,53 @@ def cases(args, w):
                          "--filterRNAstrand", s] for s in ("forward", "reverse")]
                 note = "two runs (--filterRNAstrand forward, reverse)"
             yield "rna", f"RNA stranded bs{bs}", p, tool, cmds, note, None
+    # Common analyses beyond plain coverage, binSize 1. Where deepTools has no
+    # option of the same meaning, its nearest recipe is named in the note and
+    # its output is compared in `parity`.
+    # PRO-seq (single-end, read 1 only): each read starts at the RNA's 3' end (the
+    # polymerase), on the opposite strand.
+    for p in (1, 4, 8) if args.proseq_bam else ():
+        for tool in args.tools:
+            d = w / "collapse_bs1"
+            common = ["-b", args.proseq_bam, "--binSize", "1", "-p", str(p)]
+            if tool == "deepToolsR":
+                cmds = [[exe(args, tool, "bamCoverage"), *common, "-o", str(d / f"{tool}_p{p}.bw"),
+                         "--collapse", "3", "--strandedness", "reverse", "--filterRNAstrand", "split"]]
+                note = "one run, --collapse 3 --strandedness reverse --filterRNAstrand split"
+            else:
+                cmds = [[exe(args, tool, "bamCoverage"), *common, "-o", str(d / f"{tool}_p{p}.{s}.bw"),
+                         "--Offset", "1", "--filterRNAstrand", s]
+                        for s in ("forward", "reverse")]
+                note = "two runs (--Offset 1 --filterRNAstrand forward, reverse)"
+            yield "collapse", "PRO-seq 3' ends, both strands, bs1", p, tool, cmds, note, None
+    for p in (1, 4, 8) if args.atac_bam else ():
+        for tool in args.tools:
+            # The same command; deepTools extends both mates over the fragment, so its
+            # values are twice deepToolsR's (one count per fragment), see `parity`.
+            cmd = [exe(args, tool, "bamCoverage"), "-b", args.atac_bam, "--binSize", "1", "-p", str(p),
+                   "-o", str(w / "fragments_bs1" / f"{tool}_p{p}.bw"), "--extendReads"]
+            yield "fragments", "ATAC-seq fragments bs1", p, tool, [cmd], "--extendReads", None
+    for p in (1, 4, 8):
+        for tool in args.tools:
+            cmd = [exe(args, tool, "bamCoverage"), "-b", chip, "--binSize", "1", "-p", str(p),
+                   "-o", str(w / "chip_extend_bs1" / f"{tool}_p{p}.bw"),
+                   "--extendReads", "200", "--normalizeUsing", "CPM"]
+            yield "chip_extend", "ChIP --extendReads 200 bs1", p, tool, [cmd], "", None
+    if args.blacklist:
+        for p in (1, 4, 8):
+            for tool in args.tools:
+                cmd = [exe(args, tool, "bamCoverage"), "-b", chip, "--binSize", "1", "-p", str(p),
+                       "-o", str(w / "chip_blacklist_bs1" / f"{tool}_p{p}.bw"),
+                       "--blackListFileName", args.blacklist, "--normalizeUsing", "RPKM"]
+                yield "chip_blacklist", "ChIP blacklist + RPKM bs1", p, tool, [cmd], "", None
+    if not args.regions:
+        return  # computeMatrix and plot groups need --regions and the bigWigs
     genes = gene_sets(args)
     for size, (_n, samples, mode, opts) in MATRIX_SIZES.items():
         bws = args.matrix_bigwigs[:samples]
         labels = [f"S{i + 1}" for i in range(samples)]
         for p in (1, 4, 8):
-            for tool in TOOLS:
+            for tool in args.tools:
                 out = w / f"matrix_{size}" / f"{tool}_p{p}.gz"
                 cmd = [exe(args, tool, "computeMatrix"), mode, "-S", *bws, "-R", genes[size],
                        *opts, "--binSize", "10", "--samplesLabel", *labels,
@@ -254,7 +298,7 @@ def cases(args, w):
         plus, minus = args.matrix_bigwigs[:samples], args.matrix_bigwigs_minus[:samples]
         common = [*opts, "--binSize", "10", "--samplesLabel", *[f"S{i + 1}" for i in range(samples)]]
         for p in (1, 4, 8) if size == "medium" else (8,):  # owner: stranded big at -p 8 only
-            for tool in TOOLS:
+            for tool in args.tools:
                 out = w / f"matrix_stranded_{size}" / f"{tool}_p{p}.gz"
                 cm = exe(args, tool, "computeMatrix")
                 if tool == "deepToolsR":
@@ -273,7 +317,7 @@ def cases(args, w):
     for size in MATRIX_SIZES:
         mat = str(w / f"input_matrix_{size}.gz")
         for name in ("plotHeatmap", "plotProfile"):
-            for tool in TOOLS:
+            for tool in args.tools:
                 # deepTools plotting is single-threaded; deepToolsR defaults to -p auto
                 # (half the cores), so it always gets an explicit -p.
                 for p in (1, 8) if tool == "deepToolsR" else (1,):
@@ -391,6 +435,10 @@ def cmd_run(args):
     if (not args.only or "bamcov_chip_cram" in args.only) and not (
             args.chip_cram_ref or args.chip_cram_noref):
         print("no --chip-cram-ref/--chip-cram-noref: skipping bamcov_chip_cram", flush=True)
+    if (not args.only or {"matrix", "matrix_stranded", "plot"} & set(args.only)) and not (
+            args.regions and args.matrix_bigwigs and args.matrix_bigwigs_minus):
+        raise SystemExit("computeMatrix and plot groups need --regions, --matrix-bigwigs "
+                         "and --matrix-bigwigs-minus (or choose groups with --only)")
     if args.chip_cram_ref and not args.reference_fasta:
         raise SystemExit("--chip-cram-ref needs --reference-fasta")
     for group, case, p, tool, cmds, note, env in cases(args, w):
@@ -434,13 +482,14 @@ def cmd_run(args):
 PARITY_CHROMS = ("chr19", "chr21", "chr22")
 
 
-def bw_diff(a, b):
+def bw_diff(a, b, scale_a=1):
+    """Compare bigWig a (times scale_a) with b on PARITY_CHROMS."""
     import numpy as np
     import pyBigWig
     fa, fb = pyBigWig.open(str(a)), pyBigWig.open(str(b))
     worst, nbad, n = 0.0, 0, 0
     for c in PARITY_CHROMS:
-        va = np.nan_to_num(fa.values(c, 0, fa.chroms(c), numpy=True))
+        va = scale_a * np.nan_to_num(fa.values(c, 0, fa.chroms(c), numpy=True))
         vb = np.nan_to_num(fb.values(c, 0, fb.chroms(c), numpy=True))
         d = np.abs(va - vb)
         worst = max(worst, float(d.max()))
@@ -510,6 +559,19 @@ def cmd_parity(args):
         if a.exists():
             res.append({"check": f"RNA bs{bs} split vs deepToolsR two-run forward", "vs": "deepToolsR",
                         **bw_diff(b, a)})
+    for other in ("3.5.6", "4.0.0"):
+        d = w / "collapse_bs1"
+        for mine, s in (("plus", "forward"), ("minus", "reverse")):
+            a, b = d / f"deepToolsR_p8.{mine}.bw", d / f"{other}_p8.{s}.bw"
+            if a.exists() and b.exists():
+                res.append({"check": f"PRO-seq 3' ends bs1 {s} (R split .{mine})", "vs": other,
+                            **bw_diff(a, b)})
+        for group, label, scale in (
+                ("fragments", "ATAC-seq fragments, deepToolsR x2 (deepTools counts both mates)", 2),
+                ("chip_extend", "ChIP -e 200", 1), ("chip_blacklist", "ChIP blacklist RPKM", 1)):
+            a, b = w / f"{group}_bs1" / "deepToolsR_p8.bw", w / f"{group}_bs1" / f"{other}_p8.bw"
+            if a.exists() and b.exists():
+                res.append({"check": f"{label} bs1 p8", "vs": other, **bw_diff(a, b, scale)})
     for size in STRANDED_SIZES:
         for other in ("3.5.6", "4.0.0"):
             b = w / f"matrix_stranded_{size}" / f"{other}_p8.gz"
@@ -612,11 +674,17 @@ def main():
                    "(its @SQ UR: tags must point at that FASTA)")
     r.add_argument("--chip-cram-noref", help="the ChIP reads as CRAM with embedded reference")
     r.add_argument("--reference-fasta", help="indexed FASTA of --chip-cram-ref (deepToolsR --referenceFasta)")
-    r.add_argument("--regions", required=True,
+    r.add_argument("--proseq-bam", help="PRO-seq BAM for the collapse group "
+                   "(ENCODE ENCFF734UYU)")
+    r.add_argument("--atac-bam", help="paired-end ATAC-seq BAM for the fragments group "
+                   "(ENCODE ENCFF724QHH)")
+    r.add_argument("--blacklist", help="blacklist BED for the chip_blacklist group "
+                   "(ENCODE GRCh38 ENCFF356LFX)")
+    r.add_argument("--regions",
                    help="gene BED; nested random subsets are written beside it")
-    r.add_argument("--matrix-bigwigs", nargs=4, required=True, metavar="BW",
+    r.add_argument("--matrix-bigwigs", nargs=4, metavar="BW",
                    help="4 plus-strand bigWigs for computeMatrix (the first is the 1-sample input)")
-    r.add_argument("--matrix-bigwigs-minus", nargs=4, required=True, metavar="BW",
+    r.add_argument("--matrix-bigwigs-minus", nargs=4, metavar="BW",
                    help="the 4 matching minus-strand bigWigs (stranded computeMatrix)")
     r.add_argument("--seed", type=int, default=20260930, help="gene-subset seed")
     r.add_argument("--workdir", required=True)
@@ -630,7 +698,7 @@ def main():
                    help="skip the idle gate (smoke tests only; timings are not valid)")
     r.add_argument("--reps", type=int, default=3)
     r.add_argument("--timeout", type=float, default=1800, help="seconds per run (all steps)")
-    r.add_argument("--only", nargs="*", choices=["bamcov_chip", "bamcov_chip_cram", "rna", "matrix", "matrix_stranded", "plot"])
+    r.add_argument("--only", nargs="*", choices=list(GROUP_NAMES))
     p = sub.add_parser("parity")
     p.add_argument("--workdir", required=True)
     q = sub.add_parser("report")

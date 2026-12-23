@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from deeptoolsr import _compute_matrix_io, _statistics, plotMatrix
+from deeptoolsr import _compute_matrix_io, plotMatrix
 from deeptoolsr.describe import describe
 
 # Two region groups of four rows, two samples of two bins; the second group
@@ -185,10 +185,12 @@ def test_no_profile_axis_means_no_limits(matrix, tool, options, force_load):
     assert record['y_limits'] is None
 
 
-def _native_pseudocount(group, sample):
-    block = np.ascontiguousarray(VALUES[slice(*GROUPS[group]),
-                                        slice(*SAMPLES[sample])])
-    return _statistics.geom_mean_axis(block, 0, -1.0, 1)[1]
+def _auto_pseudocount(group, sample):
+    """The --pseudocount help: half the smallest positive magnitude in the
+    series' data, zeros excluded; all-zero data gives zero."""
+    block = np.abs(VALUES[slice(*GROUPS[group]), slice(*SAMPLES[sample])])
+    positive = block[block > 0].astype(float)
+    return positive.min() / 2 if positive.size else 0.0
 
 
 def _pseudocounts(tool, matrix, options, **kwargs):
@@ -198,11 +200,11 @@ def _pseudocounts(tool, matrix, options, **kwargs):
 
 
 @pytest.mark.parametrize('plot_type', ['lines', 'ci', 'bootstrap'])
-def test_automatic_pseudocount_is_the_native_one(matrix, plot_type):
+def test_automatic_pseudocount_follows_the_documented_rule(matrix, plot_type):
     found = _pseudocounts('plotProfileR', matrix, [
         '--averageType', 'geom_mean', '--plotType', plot_type],
         force_load=True)
-    expected = {(group + 1, sample + 1): _native_pseudocount(group, sample)
+    expected = {(group + 1, sample + 1): _auto_pseudocount(group, sample)
                 for group in range(2) for sample in range(2)}
     assert len(set(expected.values())) > 1
     assert found == {key: {'auto': value, 'value': value}
@@ -217,7 +219,7 @@ def test_automatic_pseudocount_is_the_native_one(matrix, plot_type):
 def test_typed_pseudocount_is_the_value(matrix, tool, options):
     found = _pseudocounts(tool, matrix, options, force_load=True)
     assert found == {(group + 1, sample + 1): {
-        'auto': _native_pseudocount(group, sample), 'value': 0.25}
+        'auto': _auto_pseudocount(group, sample), 'value': 0.25}
         for group in range(2) for sample in range(2)}
 
 

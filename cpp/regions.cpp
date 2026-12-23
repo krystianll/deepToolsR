@@ -35,12 +35,14 @@
 #include <vector>
 
 #include "display_path.hpp"
+#include "line_reader.hpp"
 
 namespace py = pybind11;
 
 namespace {
 
-using Reader = std::function<std::size_t(char *, std::size_t)>;
+using dtp::LineReader;
+using dtp::read_gzip;
 constexpr std::size_t CHUNK = 1 << 20;
 constexpr int64_t COORD_LIMIT = std::numeric_limits<uint32_t>::max();  // tree limit
 
@@ -220,52 +222,6 @@ private:
     std::vector<std::pair<std::size_t, std::size_t>> spans_;
 };
 
-// Lines of a stream without the newline ('\r\n' counts as one newline, as in
-// Python's text mode); the final line need not end with a newline.
-class LineReader {
-public:
-    explicit LineReader(Reader read) : read_(std::move(read)), buffer_(CHUNK) {}
-
-    bool next(std::string_view &line) {
-        for (;;) {
-            const char *newline = static_cast<const char *>(
-                std::memchr(buffer_.data() + pos_, '\n', end_ - pos_));
-            if (newline) {
-                std::size_t at = newline - buffer_.data();
-                line = trim_cr(std::string_view(buffer_.data() + pos_, at - pos_));
-                pos_ = at + 1;
-                return true;
-            }
-            if (eof_) {
-                if (pos_ == end_) return false;
-                line = trim_cr(std::string_view(buffer_.data() + pos_, end_ - pos_));
-                pos_ = end_;
-                return true;
-            }
-            fill();
-        }
-    }
-
-private:
-    static std::string_view trim_cr(std::string_view s) {
-        if (!s.empty() && s.back() == '\r') s.remove_suffix(1);
-        return s;
-    }
-    void fill() {
-        std::memmove(buffer_.data(), buffer_.data() + pos_, end_ - pos_);
-        end_ -= pos_;
-        pos_ = 0;
-        if (buffer_.size() - end_ < CHUNK / 2) buffer_.resize(buffer_.size() * 2);
-        std::size_t got = read_(buffer_.data() + end_, buffer_.size() - end_);
-        end_ += got;
-        eof_ = got == 0;
-    }
-    Reader read_;
-    std::vector<char> buffer_;
-    std::size_t pos_ = 0, end_ = 0;
-    bool eof_ = false;
-};
-
 // Stable storage for names: views stay valid while the set lives.
 class Arena {
 public:
@@ -319,30 +275,6 @@ std::string basename(const std::string &path) {
 
 void warn(const std::string &message) {
     py::module_::import("sys").attr("stderr").attr("write")(message + "\n");
-}
-
-// Feed `parse` the lines of a plain or gzip file.
-template <class Parse>
-void read_gzip(const std::string &path, Parse parse) {
-    gzFile file = gzopen(path.c_str(), "rb");
-    if (!file) throw std::runtime_error("cannot open " + dtp::display_path(path) + ": " + std::strerror(errno));
-    std::unique_ptr<gzFile_s, int (*)(gzFile)> guard(file, gzclose);
-    gzbuffer(file, CHUNK);
-    parse(LineReader([&](char *dest, std::size_t size) {
-        int got = gzread(file, dest, static_cast<unsigned>(std::min<std::size_t>(size, 1u << 30)));
-        // zlib >= 1.3.2 reports a truncated stream only alongside the read that
-        // hit it (possibly with data) and clears it on the next gzread: check every read.
-        int code = Z_OK;
-        const char *message = gzerror(file, &code);
-        if (got < 0 || code != Z_OK) {
-            // zlib prefixes its message with the path it was given
-            std::string_view text = message;
-            if (starts_with(text, path + ": ")) text.remove_prefix(path.size() + 2);
-            throw std::runtime_error(dtp::display_path(path) + ": " +
-                                     (code == Z_BUF_ERROR ? "truncated gzip file" : std::string(text)));
-        }
-        return static_cast<std::size_t>(got);
-    }));
 }
 
 // Feed `parse` the lines of an already-decompressing stream: `read(size) -> bytes` (bzip2).

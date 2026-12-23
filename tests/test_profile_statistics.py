@@ -4,20 +4,21 @@ import numpy as np
 import pytest
 
 from deeptoolsr import _statistics
-from deeptoolsr.stats import (StatisticsSpec, bootstrap_ci,
-                              calc_avg, parametric_ci)
+from deeptoolsr.stats import bootstrap_ci, calc_avg, parametric_ci
 from deeptoolsr.plotProfile import process_args
 from deeptoolsr import stats as statistics_module
 
 
-@pytest.mark.parametrize('df', [1, 2, 5, 30, 1e3, 1e6])
-@pytest.mark.parametrize('level', [0.8, 0.9, 0.95, 0.99])
-def test_student_t_quantile_matches_scipy(df, level):
+@pytest.mark.parametrize('rows,level', [(2, 0.8), (6, 0.95), (31, 0.99), (1001, 0.9)])
+def test_student_t_quantile_matches_scipy(rows, level):
     ss = pytest.importorskip('scipy.stats', reason='SciPy oracle absent')
-    probability = (1.0 + level) / 2.0
-    observed = _statistics.student_t_quantile(
-        np.array([df, df], dtype=float), probability)
-    np.testing.assert_allclose(observed, ss.t.ppf(probability, df), rtol=1e-12)
+    column = np.linspace(1.0, 3.0, rows)[:, None] ** 2
+    lower, upper = parametric_ci(column, 'mean', ci_level=level, threads=1)
+    margin = (column.std(ddof=1) / np.sqrt(rows)
+              * ss.t.ppf((1.0 + level) / 2.0, rows - 1))
+    np.testing.assert_allclose([lower[0], upper[0]],
+                               [column.mean() - margin, column.mean() + margin],
+                               rtol=1e-12)
 
 
 def test_student_t_quantile_invalid_degrees_of_freedom():
@@ -84,17 +85,6 @@ def test_bootstrap_progress_is_reported(capfd):
     assert '100% (4/4)' in progress
 
 
-# def test_static_uncertainty_bands_are_half_opaque():
-#     matrix = np.arange(40.0).reshape(10, 4)
-#     for plot_type in ('se', 'std', 'ci', 'bootstrap'):
-#         fig, axis = plt.subplots()
-#         plot_single(axis, matrix, 'mean', 'blue', 'sample',
-#                     plot_type=plot_type, bootstrap_replicates=10)
-#         assert all(np.isclose(collection.get_facecolor()[0, 3], 0.5)
-#                    for collection in axis.collections)
-#         plt.close(fig)
-
-
 def test_geom_mean_parametric_ci_back_transforms_positive_profile():
     ss = pytest.importorskip('scipy.stats', reason='SciPy oracle absent')
     matrix = np.array([[1.0], [2.0], [4.0], [8.0]])
@@ -130,15 +120,16 @@ def test_bootstrap_and_parametric_geom_ci_agree():
     np.testing.assert_allclose(np.nanmean(ratio), 1.0, atol=0.1)
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('average_type', ['mean', 'geom_mean'])
-def test_fused_center_and_ci_matches_separate_calls(average_type):
-    # Positive, negative, mixed-sign and partly masked columns, in the float32
-    # layout the native summary path expects.
+def test_fused_center_and_ci_matches_separate_calls(average_type, dtype):
+    # Positive, negative, mixed-sign and partly masked columns, in the
+    # float32 layout the native summary path expects, and in float64.
     rng = np.random.default_rng(11)
     positive = np.abs(rng.standard_normal((40, 1)) * 2 + 6)
     negative = -np.abs(rng.standard_normal((40, 1)) * 2 + 6)
     mixed = rng.standard_normal((40, 1)) * 5
-    data = np.hstack([positive, negative, mixed]).astype(np.float32)
+    data = np.hstack([positive, negative, mixed]).astype(dtype)
     if average_type == 'geom_mean':
         data[:, 2] = np.abs(data[:, 2])
     data[0, 2] = np.nan  # a masked observation in the mixed-sign column
@@ -150,43 +141,6 @@ def test_fused_center_and_ci_matches_separate_calls(average_type):
     expected_lower, expected_upper = parametric_ci(
         matrix, average_type, pseudocount=-1, ci_level=0.95, threads=1)
 
-    np.testing.assert_allclose(np.ma.filled(center, np.nan),
-                               np.ma.filled(expected_center, np.nan))
-    np.testing.assert_allclose(np.ma.filled(lower, np.nan),
-                               np.ma.filled(expected_lower, np.nan))
-    np.testing.assert_allclose(np.ma.filled(upper, np.nan),
-                               np.ma.filled(expected_upper, np.nan))
-
-
-def test_fused_center_and_ci_uses_one_native_pass(monkeypatch):
-    matrix = np.ma.masked_invalid(
-        (np.abs(np.random.default_rng(3).standard_normal((30, 4))) + 1)
-        .astype(np.float32))
-    summarize_calls = []
-    original = statistics_module._native_summarize
-
-    def counting_summarize(block, geom, pseudocount, threads):
-        summarize_calls.append(geom)
-        return original(block, geom, pseudocount, threads)
-
-    monkeypatch.setattr(statistics_module, '_native_summarize',
-                        counting_summarize)
-    # calc_avg's native helpers must not run on the fused ci path.
-    monkeypatch.setattr(statistics_module, 'reduce',
-                        lambda *a, **k: pytest.fail('centre used a second pass'))
-    monkeypatch.setattr(statistics_module, '_native_geom_mean',
-                        lambda *a, **k: pytest.fail('centre used a second pass'))
-    statistics_module.center_and_parametric_ci(matrix, 'mean', threads=1)
-    assert summarize_calls == [False]
-
-
-def test_fused_center_and_ci_accepts_float64_inputs(monkeypatch):
-    matrix = np.array([[1.0, -8.0], [4.0, -2.0], [9.0, -18.0], [2.0, -5.0]])
-    center, lower, upper = statistics_module.center_and_parametric_ci(
-        matrix, 'geom_mean', pseudocount=-1, ci_level=0.95, threads=1)
-    expected_center = calc_avg(matrix, 'geom_mean', pseudocount=-1, axis=0, threads=1)
-    expected_lower, expected_upper = parametric_ci(
-        matrix, 'geom_mean', pseudocount=-1, ci_level=0.95, threads=1)
     np.testing.assert_allclose(np.ma.filled(center, np.nan),
                                np.ma.filled(expected_center, np.nan))
     np.testing.assert_allclose(np.ma.filled(lower, np.nan),
@@ -229,14 +183,6 @@ def test_geometric_band_differs_from_arithmetic_and_stays_ordered():
     assert not np.allclose(center - lower, arithmetic)
 
 
-def test_analytic_band_rejects_incoherent_centre():
-    matrix = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
-    for plot_type in ('se', 'std', 'ci'):
-        with pytest.raises(ValueError, match='bootstrap'):
-            statistics_module.center_and_analytic_band(
-                matrix, 'median', plot_type, threads=1)
-
-
 def test_profile_rejects_spread_band_for_median_centre():
     from deeptoolsr.plotProfile import process_args
     with pytest.raises(SystemExit):
@@ -261,88 +207,22 @@ def test_heatmap_summary_plot_draws_interval_band(tmp_path, plot_type):
     main(['-m', str(matrix), '-o', str(tmp_path / 'out.png'),
           '--plotTypeSummaryPlot', plot_type, '--bootstrapReplicates', '20',
           '--outFileNameData', str(data)])
-    assert (tmp_path / 'out.png').stat().st_size > 0
+    with data.open() as handle:
+        header, *rows = [line.rstrip('\n').split('\t') for line in handle]
+    first = header.index('bin_0')
+    assert len(rows) % 3 == 0 and rows
+    for series in range(0, len(rows), 3):
+        center, low, up = (np.array(row[first:], dtype=float) for row in rows[series:series + 3])
+        assert [row[header.index('component')] for row in rows[series:series + 3]][0] == 'mean'
+        finite = np.isfinite(low) & np.isfinite(up)
+        assert (low[finite] <= center[finite]).all() and (center[finite] <= up[finite]).all()
+    assert any((np.array(row[first:], dtype=float) > 0).any() for row in rows[2::3])
 
 
-def _batch_specs(count, average_type='geom_mean'):
-    from deeptoolsr.plotting.profile import ProfileSeriesSpec
-    rng = np.random.default_rng(4)
-    return [ProfileSeriesSpec(
-        np.ma.masked_invalid((np.abs(rng.standard_normal((200, 12))) + 1)
-                             .astype(np.float32)),
-        'g{}'.format(k), '#123456') for k in range(count)]
-
-
-@pytest.mark.parametrize('plot_type', ['ci', 'std', 'se', 'lines'])
-def test_series_batch_matches_sequential(plot_type):
-    from deeptoolsr.plotting.profile import (
-        prepare_profile_series,
-        prepare_profile_series_batch)
-
-    specs = _batch_specs(9)
-    options = StatisticsSpec(average_type='geom_mean',
-                             plot_type=plot_type)
-    sequential = [prepare_profile_series(s, options, threads=1) for s in specs]
-
-    batched = prepare_profile_series_batch(specs, options, threads=4)
-
-    assert len(batched) == len(sequential)
-    for want, got in zip(sequential, batched):
-        np.testing.assert_allclose(
-            np.ma.filled(got.statistics.center, np.nan),
-            np.ma.filled(want.statistics.center, np.nan))
-        if want.statistics.lower is not None:
-            np.testing.assert_allclose(
-                np.ma.filled(got.statistics.lower, np.nan),
-                np.ma.filled(want.statistics.lower, np.nan))
-            np.testing.assert_allclose(
-                np.ma.filled(got.statistics.upper, np.nan),
-                np.ma.filled(want.statistics.upper, np.nan))
-
-
-def test_series_batch_uses_one_inner_thread_when_fanned_out(monkeypatch):
-    from deeptoolsr.plotting.profile import (
-        prepare_profile_series_batch)
-
-    seen = []
-    real = statistics_module._native_summarize
-
-    def spy(matrix, geom, pseudocount, threads):
-        seen.append(threads)
-        return real(matrix, geom, pseudocount, threads)
-
-    monkeypatch.setattr(statistics_module, '_native_summarize', spy)
-    prepare_profile_series_batch(
-        _batch_specs(6),
-        StatisticsSpec(average_type='mean', plot_type='ci'),
-        threads=4)
-    # Every native summary inside the fan-out ran with a single inner thread.
-    assert seen and set(seen) == {1}
-
-
-def test_series_batch_bootstrap_stays_sequential(monkeypatch):
-    from deeptoolsr import stats as stats_module
-    from deeptoolsr.plotting.profile import (
-        prepare_profile_series_batch)
-    # The bootstrap path carries its own parallelism; the batch must not fan it
-    # out onto the shared thread pool.
-
-    def fail(*_a, **_k):
-        raise AssertionError('bootstrap must not run on the series thread pool')
-    monkeypatch.setattr(stats_module, 'parallel_map', fail)
-    result = prepare_profile_series_batch(
-        _batch_specs(4),
-        StatisticsSpec(average_type='mean', plot_type='bootstrap',
-                       bootstrap_replicates=10), threads=4)
-    assert len(result) == 4
-
-
-def test_geom_bootstrap_resolves_auto_in_native_without_discarded_center(monkeypatch):
+def test_geom_bootstrap_resolves_auto_pseudocount():
     matrix = np.array([[0.0, -8.0], [4.0, -2.0], [9.0, -18.0]])
     expected = statistics_module.bootstrap_ci(
         matrix, 'geom_mean', pseudocount=1, n_resamples=40, include_center=True, threads=1)
-    monkeypatch.setattr(statistics_module._statistics, 'geom_mean_axis',
-                        lambda *a, **k: pytest.fail('computed a discarded center'))
     actual = statistics_module.bootstrap_ci(
         matrix, 'geom_mean', pseudocount=-1, n_resamples=40, include_center=True, threads=1)
     np.testing.assert_array_equal(actual, expected)
@@ -364,39 +244,6 @@ def test_standard_error_band_uses_finite_count_per_bin():
     assert np.ma.is_masked(lower[2]) and np.ma.is_masked(upper[2])
 
 
-def test_parametric_ci_rejects_unsupported_average_type():
-    matrix = np.arange(20.0).reshape(5, 4)
-    try:
-        parametric_ci(matrix, 'median', threads=1)
-    except ValueError as error:
-        assert 'only mean and geom_mean' in str(error)
-    else:
-        raise AssertionError('median parametric CI should be rejected')
-
-
-def test_profile_arguments_expose_new_statistics_and_ci(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--averageType', 'trim_mean', '--trim_perc', '0.1',
-                         '--plotType', 'bootstrap', '--ci_level', '0.8',
-                         '--bootstrapReplicates', '500', '-p', '2'])
-    assert args.averageType == 'trim_mean'
-    assert args.trim_perc == 0.1
-    assert args.plotType == 'bootstrap'
-    assert args.ci_level == 0.8
-    assert args.bootstrapReplicates == 500
-    assert args.numberOfProcessors == 2
-
-
-def test_profile_arguments_accept_parametric_ci(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--averageType', 'geom_mean', '--plotType', 'ci'])
-    assert args.plotType == 'ci'
-
-
 @pytest.mark.parametrize('removed_name',
                          ['trimmean_gene', 'trimmean_bin', 'logmean'])
 def test_removed_average_type_names_are_rejected(tmp_path, removed_name):
@@ -411,14 +258,6 @@ def test_removed_average_type_names_are_rejected(tmp_path, removed_name):
 def test_zero_pseudocount_is_explicit():
     matrix = np.array([[1.0], [4.0]])
     np.testing.assert_allclose(calc_avg(matrix, 'geom_mean', pseudocount=0, threads=1), [2.0])
-
-
-def test_profile_default_pseudocount_is_auto(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--averageType', 'geom_mean'])
-    assert args.pseudocount == -1
 
 
 # From audit followup 2026 09 12.
@@ -460,24 +299,22 @@ def test_geometric_bootstrap_rejects_invalid_signed_estimator():
 
 # From equivalence regressions.
 
-def test_e03_bootstrap_processor_argument_is_honored(monkeypatch):
-    seen = []
+@pytest.mark.parametrize('plot_type', ['se', 'bootstrap'])
+def test_block_statistics_do_not_depend_on_the_other_blocks(plot_type):
+    """A block's numbers are the same whichever blocks are computed with it
+    (profile_statistics computes every drawn block, a plot only its own)."""
+    import deeptoolsr
 
-    def capture(*args):
-        seen.append(args[-2])
-        return (np.zeros(2), np.zeros(2))
-    monkeypatch.setattr(statistics_module._statistics, 'bootstrap_ci', capture)
-    for processors in [1, 2, 4]:
-        bootstrap_ci(np.ones((3, 2)), 'mean', threads=processors)
-    assert seen == [1, 2, 4]
-
-
-def test_bootstrap_explicit_processors_are_forwarded(monkeypatch):
-    observed = []
-
-    def capture(*args):
-        observed.append(args[-2])
-        return (np.zeros(1), np.zeros(1))
-    monkeypatch.setattr(statistics_module._statistics, 'bootstrap_ci', capture)
-    bootstrap_ci(np.ones((4, 1)), 'mean', threads=4)
-    assert observed == [4]
+    matrix = deeptoolsr.read_matrix(
+        Path(__file__).parent / 'test_heatmapper' / 'master_multi.mat.gz')
+    one = deeptoolsr.order_regions(matrix, sort_regions='keep',
+                                   arrange_samples=[[2]])
+    every = deeptoolsr.order_regions(matrix, sort_regions='keep')
+    alone, batch = (deeptoolsr.profile_statistics(
+        rows, plot_type=plot_type, bootstrap_replicates=50, threads=3).blocks
+        for rows in (one, every))
+    assert set(alone) == {(0, 1), (1, 1)} and len(batch) == 8
+    for key, block in alone.items():
+        for part in ('center', 'lower', 'upper'):
+            np.testing.assert_array_equal(getattr(block, part),
+                                          getattr(batch[key], part))

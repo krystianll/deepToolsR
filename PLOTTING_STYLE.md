@@ -40,6 +40,24 @@ deeptoolsr options --textHinting on
 Running `deeptoolsr options` (even with no flags) rewrites the full file, so
 it is the way to (re)materialise it.
 
+PowerPoint output (`-o plot.pptx` or `--plotFileFormat pptx`, needs
+`pip install svgslide`) has three settings of its own, also stored in
+`options.txt` and restored with `default`:
+
+```bash
+deeptoolsr options --pptxMerge 2000        # pptx_merge: N or none
+deeptoolsr options --pptxMergeScope group  # pptx_merge_scope: group, touching or figure
+deeptoolsr options --pptxPrecision none    # pptx_precision: PT or none
+```
+
+- `--pptxMerge`: identical-looking shapes (same fill, line and opacity)
+  become one editable shape when more than N of them form a set; `0` merges
+  every set of two or more, `none` never merges.
+- `--pptxMergeScope`: a set is the shapes of one figure group (`group`), shapes
+  that touch (`touching`) or the whole figure (`figure`).
+- `--pptxPrecision`: rounds the outlines of free-form shapes to this grid in
+  points (e.g. `0.01`) for smaller files; `none` keeps full precision.
+
 ## The file
 
 `options.txt` holds the **complete** schema — every text role and every gap —

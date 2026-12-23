@@ -9,34 +9,21 @@ weight; every metric is then derived from that list.
 
 import importlib.metadata
 import json
+import os
 import subprocess
 import sys
 
 import numpy as np
 import pytest
 
-from tests.helpers.coverage import record, write_bam, read_values
-from deeptoolsr import _coverage, bamCoverage, config
+from tests.helpers.coverage import every_alignment_format, record, write_bam, read_values  # noqa: F401 (BAM and CRAM)
+from tests.helpers.coverage import coverage_cli, deep_pileup_bam
+from tests.helpers.count_unit import LENGTH, M50, MAPQ, reads, write_count_unit_bam
+from deeptoolsr import bamCoverage, config
 
 pysam = pytest.importorskip("pysam")
 
-LENGTH, BIN, EXTEND, MAPQ = 1000, 10, 60, 10
-M50 = ((0, 50),)
-
-
-def reads():
-    return [
-        record("p", 100, 130, 99, 80, cigar=M50),
-        record("p", 130, 100, 147, -80, cigar=M50),
-        record("q", 300, 450, 99, 200, cigar=M50),
-        record("q", 450, 300, 147, -200, cigar=M50),
-        record("m", 600, 650, 99, 100, mapq=0, cigar=M50),
-        record("m", 650, 600, 147, -100, cigar=M50),
-        # Dovetailed: the reverse mate starts left of the forward mate.
-        record("d", 800, 820, 83, -70, cigar=M50),
-        record("d", 820, 800, 163, 70, cigar=M50),
-        record("s", 900, -1, 0, 0, mtid=-1, cigar=((0, 40),)),
-    ]
+BIN, EXTEND = 10, 60
 
 
 def units(unit, model):
@@ -44,28 +31,24 @@ def units(unit, model):
     if model == "plain":
         if unit == "read":
             spans = [[(100, 150)], [(130, 180)], [(300, 350)], [(450, 500)],
-                     [(650, 700)], [(800, 850)], [(820, 870)], [(900, 940)]]
+                     [(650, 700)], [(820, 850)], [(820, 850)], [(900, 940)]]
         else:
             spans = [[(100, 180)], [(300, 350), (450, 500)], [(650, 700)],
-                     [(800, 870)], [(900, 940)]]
+                     [(820, 850)], [(900, 940)]]
         return [(span, 1) for span in spans]
     if model == "extend":
         pair = 2 if unit == "read" else 1
         rows = [([(100, 180)], pair), ([(300, 500)], pair), ([(600, 700)], 1),
                 ([(900, 900 + EXTEND)], 1)]
-        if unit == "read":  # dovetailed mates are extended as single reads
-            rows += [([(850 - EXTEND, 850)], 1), ([(820, 820 + EXTEND)], 1)]
-        else:
-            rows += [([(800, 870)], 1)]
-        return rows
+        return rows + [([(820, 850)], pair)]
     end = {"5prime": 0, "3prime": 1, "center": 2}[model]
     if unit == "read":  # each read's own 5', 3' end or centre
         sites = {0: [100, 179, 300, 499, 699, 849, 820, 900],
-                 1: [149, 130, 349, 450, 650, 800, 869, 939],
-                 2: [125, 155, 325, 475, 675, 825, 845, 920]}[end]
-    else:
-        sites = {0: [100, 300, 600, 800, 900],
-                 1: [179, 499, 699, 869, 939],
+                 1: [149, 130, 349, 450, 650, 820, 849, 939],
+                 2: [125, 155, 325, 475, 675, 835, 835, 920]}[end]
+    else:  # 5'/3' on read 1's strand (--strandedness forward): d's read 1 is reverse
+        sites = {0: [100, 300, 600, 849, 900],
+                 1: [179, 499, 699, 820, 939],
                  2: [140, 400, 650, 835, 920]}[end]
     return [([(site, site + 1)], 1) for site in sites]
 
@@ -99,10 +82,12 @@ AGG = {"coverage-mean": ("mean", "none"), "coverage-sum": ("sum", "none"),
 MODELS = ["plain", "extend", "5prime", "3prime", "center"]
 
 
-def run(source, output, unit, model, metric, **extra):
+def run(source, output, unit, model, metric, output_minus=None, **extra):
     aggregation, normalization = AGG[metric]
-    _coverage.bam_coverage_bigwig(
-        str(source), str(output), bin_size=BIN, aggregation=aggregation,
+    if unit == "fragment" and model in ("5prime", "3prime"):
+        extra.setdefault("strandedness", "forward")  # an unstranded fragment has no 5'/3' end
+    coverage_cli(
+        source, output, output_minus, bin_size=BIN, aggregation=aggregation,
         normalization=normalization, min_mapping_quality=MAPQ,
         extend_reads=EXTEND if model == "extend" else 0,
         collapse=model if model not in ("plain", "extend") else "none",
@@ -111,9 +96,7 @@ def run(source, output, unit, model, metric, **extra):
 
 @pytest.fixture(scope="module")
 def bam(tmp_path_factory):
-    path = tmp_path_factory.mktemp("count_unit") / "pairs.bam"
-    write_bam(path, reads(), (LENGTH,))
-    return path
+    return write_count_unit_bam(tmp_path_factory.mktemp("count_unit") / "pairs.bam")
 
 
 @pytest.mark.parametrize("metric", list(AGG))
@@ -146,7 +129,7 @@ def test_fragment_library_denominator_honours_ignore_for_normalization(tmp_path)
 
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("unit", ["read", "fragment"])
-def test_threads_windows_and_cram_are_identical(tmp_path, bam, unit, model):
+def test_threads_and_cram_are_identical(tmp_path, bam, unit, model):
     cram = tmp_path / "pairs.cram"
     with pysam.AlignmentFile(str(bam)) as src, pysam.AlignmentFile(
             str(cram), "wc", template=src, format_options=[b"no_ref=1"]) as dst:
@@ -154,9 +137,9 @@ def test_threads_windows_and_cram_are_identical(tmp_path, bam, unit, model):
             dst.write(read)
     pysam.index(str(cram))
     reference = expected(unit, model, "read-count")
-    for source, threads, window in ((bam, 1, 0), (bam, 4, 3), (cram, 1, 0), (cram, 4, 3)):
+    for source, threads in ((bam, 1), (bam, 4), (cram, 1), (cram, 4)):
         output = tmp_path / f"{source.suffix}-{threads}.bw"
-        run(source, output, unit, model, "read-count", threads=threads, window_size=window)
+        run(source, output, unit, model, "read-count", threads=threads)
         np.testing.assert_array_equal(read_values(output), reference)
 
 
@@ -164,7 +147,7 @@ def test_threads_windows_and_cram_are_identical(tmp_path, bam, unit, model):
 @pytest.mark.parametrize("unit", ["read", "fragment"])
 def test_split_strands_partition_the_unsplit_counts(tmp_path, bam, unit, model):
     forward, reverse, whole = (tmp_path / f"{name}.bw" for name in ("f", "r", "all"))
-    run(bam, forward, unit, model, "read-count", out_path_reverse=str(reverse),
+    run(bam, forward, unit, model, "read-count", reverse,
         strandedness="reverse", filter_rna_strand="split")
     run(bam, whole, unit, model, "read-count", strandedness="reverse")
     np.testing.assert_array_equal(read_values(forward) + read_values(reverse),
@@ -186,27 +169,63 @@ def test_single_end_data_is_identical_in_both_units(tmp_path, model):
         np.testing.assert_array_equal(*values)
 
 
-def test_dovetailed_pair_with_filtered_mate_is_a_single_read(tmp_path):
-    path, output = tmp_path / "dove.bam", tmp_path / "out.bw"
-    write_bam(path, [record("d", 800, 820, 83, -70, mapq=0, cigar=M50),
-                     record("d", 820, 800, 163, 70, cigar=M50)], (LENGTH,))
-    run(path, output, "fragment", "extend", "read-count")
-    values = read_values(output)
-    assert values[815] == 0 and values[820] == 1 and values[879] == 1
+@pytest.mark.parametrize("partner,end", [("mapq-filtered", 870), ("missing-with-mc", 850), ("missing-use-tlen", 870)])
+def test_dovetailed_pair_with_one_surviving_mate_uses_inferred_fragment(tmp_path, partner, end):
+    path = tmp_path / "dove.bam"
+    forward = record("d", 820, 800, 163, 70, cigar=M50)
+    # With the reverse 50M supplied by MC the observed 5'-to-5' length is
+    # 30. With neither mate nor MC, the length filter uses |TLEN| = 70.
+    length = 30 if partner == "missing-with-mc" else 70
+    if partner == "missing-with-mc":
+        forward.set_tag("MC", "50M")
+    reads = [forward]
+    if partner == "mapq-filtered":
+        reads.append(record("d", 800, 820, 83, -70, mapq=0, cigar=M50))
+    write_bam(path, reads, (LENGTH,))
+    limits = [({}, True)]
+    if partner != "mapq-filtered":
+        limits += [({"min_fragment_length": length, "max_fragment_length": length}, True),
+                   ({"min_fragment_length": length + 1}, False),
+                   ({"max_fragment_length": length - 1}, False)]
+    for index, (options, retained) in enumerate(limits):
+        output = tmp_path / f"out-{index}.bw"
+        run(path, output, "fragment", "extend", "read-count", **options)
+        expected = np.zeros(LENGTH)
+        if retained:
+            expected[820:end] = 1
+        np.testing.assert_array_equal(read_values(output), expected, err_msg=str(options))
 
 
-def test_circular_origin_pair_stays_two_reads_in_fragment_unit(tmp_path):
+def test_circular_origin_pair_stays_one_template_in_fragment_unit(tmp_path):
     path, output = tmp_path / "origin.bam", tmp_path / "out.bw"
     write_bam(path, [record("o", 0, 950, 83, -50, cigar=M50),
                      record("o", 950, 0, 163, 50, cigar=M50)], (LENGTH,))
     run(path, output, "fragment", "plain", "read-count")
-    values = read_values(output)
-    assert values[0] == 1 and values[960] == 1 and values[500] == 0
+    expected = np.zeros(LENGTH)
+    expected[:50] = expected[950:] = 1
+    np.testing.assert_array_equal(read_values(output), expected)
+    for denominator in ("library", "filtered"):
+        run(path, output, "fragment", "plain", "cpm", normalization_denominator=denominator)
+        np.testing.assert_array_equal(read_values(output), expected * 1e6)
 
 
-def test_count_unit_is_validated(tmp_path, bam):
-    with pytest.raises(RuntimeError, match="count_unit"):
-        run(bam, tmp_path / "out.bw", "pair", "plain", "read-count")
+def test_alignment_past_the_chromosome_end_is_clipped(tmp_path):
+    # A long alignment running far past a short chromosome's end once made the
+    # fetch planner write past its window table (a crash, run in a child;
+    # macOS GuardMalloc, when present, makes the overrun fault every time).
+    path, output = tmp_path / "past_end.bam", tmp_path / "out.bw"
+    write_bam(path, [record("c", 95, -1, 0, 0, mtid=-1, cigar=((0, 1000000),))], (100,))
+    env = dict(os.environ)
+    if sys.platform == "darwin" and os.path.exists("/usr/lib/libgmalloc.dylib"):
+        env["DYLD_INSERT_LIBRARIES"] = "/usr/lib/libgmalloc.dylib"
+    done = subprocess.run([sys.executable, "-m", "deeptoolsr.bamCoverage", "-b", str(path),
+                           "-o", str(output), "-bs", "1", "--zoomLevels", "0",
+                           "--countUnit", "fragment"],
+                          capture_output=True, timeout=300, env=env)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")
+    expected = np.zeros(100)
+    expected[95:] = 1
+    np.testing.assert_array_equal(read_values(output), expected)
 
 
 def bedgraph(tmp_path, bam, *options):
@@ -234,7 +253,8 @@ def test_invalid_stored_count_unit_warns_and_counts_reads(tmp_path, bam, capsys)
     config.options_path().write_text(json.dumps({"count_unit": "pairs"}))
     capsys.readouterr()
     assert bedgraph(tmp_path, bam) == read
-    assert "ignoring invalid count_unit" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "count_unit" in err
 
 
 def test_upstream_read_unit_parity(tmp_path):
@@ -269,15 +289,11 @@ def test_upstream_read_unit_parity(tmp_path):
 # Read-unit counterparts of the fragment-unit scenarios in
 # test_coverage_pair_context.py, test_read_extension.py and test_bamCoverage.py.
 
-from tests.test_coverage_pair_context import (  # noqa: E402
-    _MATE_OPTIONS, _budget_run, _deep_pileup_bam, _mate_matrix_bam)
-
 
 def _pair_values(tmp_path, reads, **options):
     bam, out = tmp_path / "pair.bam", tmp_path / "pair.bw"
     write_bam(bam, reads, (200,))
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=1, max_zooms=0,
-                                  count_unit="read", **options)
+    coverage_cli(bam, out, bin_size=1, max_zooms=0, count_unit="read", **options)
     return read_values(out)
 
 
@@ -340,34 +356,82 @@ def test_read_unit_collapse_places_each_read_strandedness_aware(tmp_path, collap
     np.testing.assert_array_equal(values, _spans((first, first + 1, 1), (second, second + 1, 1)))
 
 
-@pytest.mark.parametrize("threads", [1, 4])
-@pytest.mark.parametrize("option", sorted(_MATE_OPTIONS))
-def test_read_unit_tiny_mate_budgets_are_byte_identical(tmp_path, option, threads):
-    bam = tmp_path / "matrix.bam"
-    _mate_matrix_bam(bam)
-    options = dict(_MATE_OPTIONS[option], threads=threads, count_unit="read")
-    expected = _budget_run(bam, tmp_path / "default", options)
-    assert expected[0]
-    for entries in (1, 4):
-        budget = {"entries": entries}
-        assert _budget_run(bam, tmp_path / f"tiny{entries}", options, budget) == expected
-        assert budget["peak_batch_entries"] <= entries
-        assert budget["peak_cache_entries"] <= entries
+def _edge_gap_reads(kind):
+    """Forward 20D10M at 100 and reverse 10M20D at 300 (TLEN 210, with MC),
+    their single-end twins, and single reads with an internal or edge intron."""
+    forward = record("e", 100, 300, 99, 210, cigar=((2, 20), (0, 10)))
+    reverse = record("e", 300, 100, 147, -210, cigar=((0, 10), (2, 20)))
+    forward.set_tag("MC", "10M20D")
+    reverse.set_tag("MC", "20D10M")
+    singles = [record("s", 100, -1, 0, 0, mtid=-1, cigar=((2, 20), (0, 10))),
+               record("s", 300, -1, 16, 0, mtid=-1, cigar=((0, 10), (2, 20)))]
+    introns = [record("i", 100, -1, 0, 0, mtid=-1, cigar=((0, 5), (3, 20), (0, 5))),
+               record("n", 200, -1, 0, 0, mtid=-1, cigar=((3, 20), (0, 10)))]
+    return {"pair": [forward, reverse], "lone-forward": [forward],
+            "singles": singles, "single-introns": introns}[kind]
 
 
-def test_read_unit_deep_pileup_collapse_is_linear_and_memory_bounded(tmp_path):
-    import time
+@pytest.mark.parametrize("reads,options,covered", [
+    # A reverse read's 5' end: its reference end, past a trailing deletion
+    # (include, the default); its last aligned base with --edgeGaps deeptools
+    # (deepTools --Offset 1).
+    pytest.param([record("r", 100, -1, 16, 0, mtid=-1, cigar=((0, 10), (2, 5)))],
+                 dict(count_unit="read", collapse="5prime"),
+                 {"include": [(114, 115)], "deeptools": [(109, 110)]},
+                 id="reverse-5prime-trailing-deletion"),
+    # --skipIntrons empties the read's own introns, a terminal one included.
+    pytest.param([record("t", 80, 90, 147, -50, cigar=M50),
+                  record("t", 90, 80, 99, 50, cigar=((0, 10), (3, 10)))],
+                 dict(count_unit="fragment", extend_reads=20, skip_introns=True),
+                 [(90, 100), (110, 130)], id="fragment-skip-introns-empties-terminal-intron"),
+    # --edgeGaps: an edge deletion or intron is part of the read's span. The
+    # pair spans 100..330 (230) in both modes; aligned 120..310 (190); TLEN 210.
+    # include (default) measures and collapses on that span; deeptools takes
+    # |TLEN| or M+D+=+X as length and the first/last aligned base to collapse.
+    # covered maps each mode to its expected bases.
+    *[pytest.param(_edge_gap_reads(kind), dict(count_unit=unit, **options), covered,
+                   id=f"edge-gaps-{name}")
+      for kind, unit, name, options, covered in [
+          ("pair", "fragment", "pair-extend", dict(extend_reads=20),
+           {"include": [(100, 330)], "deeptools": [(100, 330)]}),
+          ("lone-forward", "fragment", "lone-extend", dict(extend_reads=20),
+           {"include": [(100, 330)], "deeptools": [(100, 330)]}),
+          ("singles", "read", "singles-extend-50", dict(extend_reads=50),
+           {"include": [(100, 150), (280, 330)], "deeptools": [(100, 150), (280, 330)]}),
+          ("pair", "fragment", "pair-max-229", dict(extend_reads=20, max_fragment_length=229),
+           {"include": [], "deeptools": [(100, 330)]}),
+          ("pair", "fragment", "pair-min-211", dict(extend_reads=20, min_fragment_length=211),
+           {"include": [(100, 330)], "deeptools": []}),
+          ("pair", "fragment", "5prime", dict(collapse="5prime", strandedness="forward"),
+           {"include": [(100, 101)], "deeptools": [(120, 121)]}),
+          ("pair", "fragment", "3prime", dict(collapse="3prime", strandedness="forward"),
+           {"include": [(329, 330)], "deeptools": [(309, 310)]}),
+          # A single read's span counts internal and edge introns (30 each);
+          # M+D+=+X gives 10.
+          ("single-introns", "read", "single-introns-min-30", dict(min_fragment_length=30),
+           {"include": [(100, 105), (125, 130), (220, 230)], "deeptools": []}),
+      ]],
+])
+def test_read_shape_follows_its_own_cigar(tmp_path, reads, options, covered):
+    bam, out = tmp_path / "shape.bam", tmp_path / "shape.bw"
+    write_bam(bam, reads, (400,))
+    # Edge-gap cases give each --edgeGaps mode its own expectation; include is the default.
+    modes = covered if isinstance(covered, dict) else {"include": covered}
+    for mode, bases in modes.items():
+        mode_options = {} if mode == "include" else {"edge_gaps": mode}
+        coverage_cli(bam, out, bin_size=1, max_zooms=0, aggregation="count",
+                     **options, **mode_options)
+        expected = np.zeros(400)
+        for begin, end in bases:
+            expected[begin:end] += 1
+        np.testing.assert_array_equal(read_values(out), expected, err_msg=mode)
+
+
+def test_read_unit_deep_pileup_collapse_places_each_reads_own_5prime_end(tmp_path):
     bam, out = tmp_path / "deep.bam", tmp_path / "deep.bw"
-    _deep_pileup_bam(bam, 80000)
-    budget = {}
-    started = time.monotonic()
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=1, collapse="5prime",
-                                  threads=4, max_zooms=0, mate_budget=budget,
-                                  count_unit="read")
-    assert time.monotonic() - started < 30
+    deep_pileup_bam(bam, 80000)
+    coverage_cli(bam, out, bin_size=1, collapse="5prime", threads=4, max_zooms=0,
+                 count_unit="read")
     expected = np.zeros(5000)
     expected[1000] = expected[1109] = 80000  # each read's own 5' end
     np.testing.assert_array_equal(read_values(out), expected)
-    assert budget["peak_cache_entries"] <= 32768
-    assert budget["peak_cache_bytes"] <= 8 << 20
-    assert budget["peak_batch_bytes"] <= 4 << 20

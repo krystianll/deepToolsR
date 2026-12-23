@@ -3,10 +3,9 @@ import matplotlib
 import pytest
 
 from deeptoolsr import plotMatrix
-from deeptoolsr.plotting import grid
-from deeptoolsr.plotting.text_layout import (
-    LabelCandidate, SharedGapBandSpec, generate_label_candidates,
-    optimize_shared_gap_layout)
+from deeptoolsr.plotting.text_layout import (SharedGapBandSpec, generate_label_candidates,
+                                             optimize_shared_gap_layout)
+from tests.helpers.drawn_figure import drawn_figure
 
 matplotlib.use('Agg')
 
@@ -63,43 +62,43 @@ def test_preferred_break_wins_when_the_geometry_ties():
     assert chosen.bands[0].candidates[0].lines == ('long name here', 'g')
 
 
+def _drawn_stack(monkeypatch, argv, cell='1/1'):
+    """The drawn stack labels of one cell, bottom to top, as (text,
+    bottom, top) in points, and the gaps between its heatmap blocks."""
+    figure = drawn_figure(monkeypatch, plotMatrix.main, argv)
+    renderer = figure.canvas.get_renderer()
+    points = 72 / figure.dpi
+    labels = sorted(((axis.texts[0].get_text(),
+                      *(lambda box: (box.y0 * points, box.y1 * points))(
+                          axis.texts[0].get_window_extent(renderer)))
+                     for axis in figure.axes
+                     if str(axis.get_gid()).startswith(f'label/stack/{cell}/')),
+                    key=lambda item: item[1])
+    blocks = sorted((axis.get_window_extent(renderer) for axis in figure.axes
+                     if str(axis.get_gid()).startswith(f'cell/{cell}/block/')),
+                    key=lambda box: box.y0)
+    gaps = [(upper.y0 - lower.y1) * points for lower, upper in zip(blocks, blocks[1:])]
+    return labels, gaps
+
+
 def test_long_sample_name_flows_to_shrink_the_region_gap(
         monkeypatch, tmp_path):
-    solves = []
-    original = grid.optimize_shared_gap_layout
-
-    def traced(bands, **kwargs):
-        result = original(bands, **kwargs)
-        if (bands and bands[0].primary_dimension == 'height' and
-                kwargs['hard_outer_containment'] is False):
-            solves.append((kwargs, result))
-        return result
-
-    monkeypatch.setattr(grid, 'optimize_shared_gap_layout', traced)
-    plotMatrix.main([
+    labels, gaps = _drawn_stack(monkeypatch, [
         '--heatmap', '-m', DATA, '--arrangeSamples', '1,2', '3,4',
         '--samplesLabel', 'GENE1 vs. Control', 'A123B vs. WT', 'B45C vs. WT',
         'B45C A123B vs. WT', '--sampleSetGroupArrangement', 'overlay',
         '--showRegionCounts', '--regionsLabel', 'genes_Q1', 'genes_Q2',
         '--cellWidth', '3', '--heatmapHeight', '6',
-        '-o', str(tmp_path / 'wrap.png')])
-    kwargs, result = [
-        (kwargs, result) for kwargs, result in solves
-        if any('B45C A123B' in c.text for c in result.bands[0].candidates)][-1]
-    labels = result.bands[0].candidates
-    assert any(c.lines[0] == 'B45C A123B vs.' and
-               c.lines[1].startswith('WT — genes_Q') for c in labels)
+        '-o', str(tmp_path / 'wrap.png')], cell='1/2')
+    texts = [text.split('\n') for text, _, _ in labels]
+    assert any(lines[0] == 'B45C A123B vs.' and
+               lines[1].startswith('WT \u2014 genes_Q') for lines in texts)
     # Without flowing, the 77 pt label 'B45C A123B vs. WT|genes_Q…|[n = 3]'
-    # forced a 44.5 pt gap.
-    gap = result.common_gap
-    assert gap < 44.5
-    extents = kwargs['cell_extent']
-    for index in range(len(labels) - 1):
-        clearance = ((extents[index] + extents[index + 1]) / 2 + gap -
-                     (labels[index].height + labels[index + 1].height) / 2)
-        assert clearance >= 4.0 - 1e-6
-    assert max(c.height for c in labels) < 77.0
-    assert pytest.approx(kwargs['label_min_clearance']) == 4.0
+    # forced a 44.5 pt gap. Drawn extents allow 0.05 pt of pixel rounding.
+    assert gaps and max(gaps) < 44.5
+    for (_, _, lower_top), (_, upper_bottom, _) in zip(labels, labels[1:]):
+        assert upper_bottom - lower_top >= 4.0 - 0.05
+    assert max(top - bottom for _, bottom, top in labels) < 77.0
 
 
 def test_flowed_seam_uses_the_title_separator_and_is_measured():
@@ -117,45 +116,15 @@ def test_flowed_seam_uses_the_title_separator_and_is_measured():
                if c.break_penalty == 0.0 for line in c.lines)
 
 
-def _region_solves(monkeypatch, argv):
-    solves = []
-    original = grid.optimize_shared_gap_layout
-
-    def traced(bands, **kwargs):
-        result = original(bands, **kwargs)
-        if (bands and bands[0].primary_dimension == 'height' and
-                kwargs['hard_outer_containment'] is False):
-            solves.append(result)
-        return result
-
-    monkeypatch.setattr(grid, 'optimize_shared_gap_layout', traced)
-    plotMatrix.main(argv)
-    return solves
-
-
 def test_flowing_that_would_widen_the_gap_keeps_the_preferred_break(
         monkeypatch, tmp_path):
     # One-line 'test — group1.bed' labels are thinner but only fit if the
     # stacks move apart, so the name keeps its own line.
-    solves = _region_solves(monkeypatch, [
+    labels, _ = _drawn_stack(monkeypatch, [
         '--heatmap', '--profile', '-m', DATA, '--arrangeSamples', '1,2',
         '3,4', '--colorbarLocation', 'below',
         '-o', str(tmp_path / 'cap.png')])
-    assert solves
-    for result in solves:
-        assert not any(c.crosses_preferred_break
-                       for c in result.bands[0].candidates)
-        assert all(c.lines[0] == 'test' for c in result.bands[0].candidates)
-
-
-def test_flowed_candidates_are_offered_only_within_the_gap_cap():
-    def make(height, flowed):
-        return LabelCandidate(('x',), 10.0, height, 1, 0.0, 0.0,
-                              crosses_preferred_break=flowed)
-
-    kept = ((make(50.0, False),), (make(50.0, False),))
-    short, long_ = make(44.0, True), make(80.0, True)
-    offered = grid._flowed_within_gap(
-        ((kept[0][0], short, long_), (kept[1][0],)), kept,
-        heights=(36.0, 36.0), gap=10.0, clearance=4.0)
-    assert offered == ((kept[0][0], short), kept[1])
+    assert labels
+    for text, _, _ in labels:
+        assert '\u2014' not in text
+        assert text.split('\n')[0] == 'test'

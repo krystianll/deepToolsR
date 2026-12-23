@@ -13,6 +13,7 @@ import pytest
 
 _coverage = pytest.importorskip("deeptoolsr._coverage")
 _bigwig = pytest.importorskip("deeptoolsr._bigwig")
+from deeptoolsr import bigWigOperations  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_data")
 BAM = os.path.join(ROOT, "test1.bam")
@@ -36,7 +37,8 @@ def test_interval_bigwig_with_zoom_is_complete_and_readable(tmp_path):
 
     # Reading every interval and writing it again verifies the data blocks and
     # full-data index, without depending on optional pyBigWig Windows wheels.
-    _bigwig.bigwig_scale(str(output), str(copied), 1.0, max_zooms=1)
+    bigWigOperations.main(["scale", "-b", str(output), "-o", str(copied), "-s", "1",
+                           "--zoomLevels", "1"])
     copied_data = copied.read_bytes()
     copied_magic, copied_version, copied_levels = struct.unpack_from(
         "<IHH", copied_data)

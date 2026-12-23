@@ -17,6 +17,14 @@ class RasterOptions:
 
 
 @dataclass(frozen=True)
+class PptxOptions:
+    """svgslide settings for .pptx plot output (``pptx_*`` in options.txt)."""
+    merge: object = config.PPTX_DEFAULTS['pptx_merge']
+    merge_scope: str = config.PPTX_DEFAULTS['pptx_merge_scope']
+    precision: object = config.PPTX_DEFAULTS['pptx_precision']
+
+
+@dataclass(frozen=True)
 class RunOptions:
     threads: int
     raster: RasterOptions
@@ -24,6 +32,7 @@ class RunOptions:
     ward_distance_budget_bytes: int
     style: object = None
     count_unit: str = 'auto'
+    pptx: PptxOptions = PptxOptions()
 
 
 def physical_memory_bytes():
@@ -117,7 +126,16 @@ def resolve_run_options_from_bytes(args, raw, path, *, plotting=False,
                available if chosen == 'max' else int(chosen))
     raster = RasterOptions(values['raster_filter'], values['raster_bit_depth'])
     style = None
+    pptx = PptxOptions()
     if plotting:
+        settings, invalid = config.load_pptx_options(stored)
+        for key in invalid:
+            (emit or _stderr_emit)(
+                'stderr', 'deeptoolsr: ignoring invalid {}; using {}\n'.format(
+                    key, config.pptx_text(settings[key])))
+        pptx = PptxOptions(settings['pptx_merge'],
+                           settings['pptx_merge_scope'],
+                           settings['pptx_precision'])
         style, messages = config.resolve_style(stored)
         for message in messages:
             (emit or _stderr_emit)(
@@ -135,7 +153,7 @@ def resolve_run_options_from_bytes(args, raw, path, *, plotting=False,
         if hasattr(args, 'countUnit') and stored.get('count_unit', count_unit) != count_unit:
             (emit or _stderr_emit)(
                 'stderr', 'deeptoolsr: ignoring invalid count_unit; using {}\n'.format(count_unit))
-    return RunOptions(threads, raster, path, budget, style, count_unit)
+    return RunOptions(threads, raster, path, budget, style, count_unit, pptx)
 
 
 def _stderr_emit(_stream, message):

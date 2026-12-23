@@ -1,3 +1,70 @@
+deepToolsR 0.20.0-beta
+
+bigWigOperationsR
+* New `transform` with computeMatrixOperationsR's steps (`--add`,
+  `--subtract`, `--scale`, `--log2`, `--sum`, `--mean`, `--difference`,
+  `--ratio`, `--log2FC`) plus `--reciprocalRatio` and `--smooth BP`.
+* `merge`, `scale` and the new `compare` (bigwigCompare's operations and
+  options) are shortcuts for transform. `scale` joins equal neighbouring
+  intervals.
+* Non-finite results (x/0) are left out, not written as inf. `--smooth`
+  averages only bins with a value.
+
+computeMatrixOperationsR
+* transform `--pseudocount` takes an expression (numbers, `min-numerator`,
+  `max-denominator` etc., `+ - * /`, parentheses).
+* transform gains `--reciprocalRatio` and `--zeroAsMissingData`.
+* `#N` always means position N wherever a sample or group is named or
+  numbered (`subset`, `--filterUsingSamples`, `--setSampleLabel`). A number
+  that is also another entry's name is refused instead of picking the name.
+
+plotHeatmapR, plotProfileR, plotMatrixR
+* Editable PowerPoint output (`.pptx`) with the optional `svgslide` package.
+
+bamCoverageR
+* Faster fragment mode (`--countUnit fragment`, `--extendReads`, `--collapse`).
+* A pair counts as a pair only if both mates are flagged proper; bases a mate
+  reads past its partner's start (adapter read-through) are clipped, as in
+  Picard.
+* `--minFragmentLength`/`--maxFragmentLength` measure a pair from its mates'
+  positions, a lone mate from its MC tag (else TLEN), and a single read by its
+  whole span, introns included.
+* `--edgeGaps include|deeptools`: whether a deletion or intron at a read's
+  end counts in its span (default `include`, as htslib and bedtools).
+* `--countUnit auto` counts fragments with `--extendReads`, `--collapse center`
+  or a stranded `--collapse 5prime|3prime`, and reads otherwise: without
+  `--strandedness`, `--collapse 5prime|3prime` marks each read's own end, as
+  deepTools `--Offset`. `--countUnit fragment` with an unstranded 5'/3' collapse
+  is an error.
+* Warnings when most fragment ends come from mates missing from the BAM, and
+  when an unstranded 5'/3' collapse on paired data marks each pair twice.
+* A single read wholly in black-listed (or not white-listed) bins is dropped
+  together with its `--extendReads` extension.
+* `--normalizationDenominator filtered` counts only reads that reach the
+  track; split strands each use their own count.
+* `--filterMode deeptools` counts reads; its secondary and supplementary
+  alignments are judged on their own bases.
+* `--ignoreDuplicates` warns when no read is flagged.
+* `--strandedness file=BED` ignores reads with MAPQ below 10 when inferring the
+  library type, uses reads with long CIGARs (nanopore), counts single-end
+  reads and proper pairs together, and gives the same answer for BAM and CRAM
+  and for any order of reads that share a start.
+* `--filterByOverlapHalo` is removed.
+
+Python
+* New function API (region_signal, read_matrix, order_regions,
+  profile_statistics, plot_matrix, describe_plot, region_groups).
+
+Fixes
+* Plotting: long profile Y labels wrap; a `--regionsLabel` entry for a cluster
+  that did not form is dropped with a warning.
+* bamCoverageR: secondary alignments in `--filterMode deeptools` are no longer
+  joined with primary mates; a stale or foreign index is reported instead of
+  giving wrong CPM/RPKM; a blacklist entry past the chromosome end no longer
+  zeroes the last bin; an empty CRAM gives a zero track; `--referenceFasta`
+  with a BAM no longer needs a .fai.
+* The bundled htslib is updated from 1.24 to 1.25 (security fixes).
+
 deepToolsR 0.10.5-beta
 
 New plotting options (plotProfileR, plotHeatmapR, plotMatrixR)

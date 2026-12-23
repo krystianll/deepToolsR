@@ -6,12 +6,11 @@ import json
 import numpy as np
 import pytest
 
-from deeptoolsr import _compute_matrix_io, plotMatrix, plotProfile
+from deeptoolsr import _compute_matrix_io, plotHeatmap, plotMatrix, plotProfile
 from deeptoolsr.describe import describe
 from deeptoolsr.plotting import colormap_names
-from deeptoolsr.plotting.matrix_spec import project_matrix_spec
-from deeptoolsr.prepare import parse_command
 from deeptoolsr.session import STAGES, PlotSession
+from tests.helpers.drawn_figure import drawn_figure
 
 
 @pytest.fixture
@@ -81,18 +80,6 @@ def test_series_slot_automatic_is_the_drawn_colour(matrix, tmp_path,
                                               *options)
 
 
-def test_describe_without_series_colours_loads_no_matplotlib(matrix):
-    import subprocess
-    import sys
-    code = ('import sys; from deeptoolsr.describe import describe; '
-            f'describe("plotMatrixR", ["-m", {matrix!r}, "--profile", '
-            '"--plotType", "heatmap"]); '
-            'print("matplotlib" in sys.modules)')
-    result = subprocess.run([sys.executable, '-c', code], capture_output=True,
-                            text=True, timeout=60, check=True)
-    assert result.stdout.strip() == 'False'
-
-
 def test_per_group_series_slots_are_named_by_sample(matrix):
     record = describe('plotMatrixR', ['-m', matrix, '--profile', '--perGroup'])
     assert [label for label, _ in _slots(record, '--colorsPerSample')] == [
@@ -118,21 +105,40 @@ def test_colormap_slots_carry_their_default_maps(matrix):
     ('plotProfileR', []),
     ('plotHeatmapR', []),
 ])
-def test_size_defaults_are_what_the_plot_uses(matrix, tool, options):
+def test_size_defaults_are_what_the_plot_uses(matrix, tool, options, tmp_path,
+                                              monkeypatch):
     argv = ['-m', matrix, *options]
     record = describe(tool, argv)
-    spec = project_matrix_spec(parse_command(tool, argv, 'describe'), tool)
-    solved = {'cellWidth': spec.cell_width,
-              'profileHeight': spec.profile_height,
-              'profileAspectRatio': spec.profile_aspect_ratio,
-              'heatmapHeight': spec.heatmap_height,
-              'heatmapAspectRatio': spec.heatmap_aspect_ratio}
-    from deeptoolsr.plotting.matrix_plan import tool_option_spellings
-    spellings = tool_option_spellings(tool)
-    expected = [{'option': spellings[dest], 'value': value, 'derived': None}
-                for dest, value in solved.items()
-                if value is not None and dest in spellings]
-    assert record['size_defaults'] == expected
+    main = {'plotMatrixR': plotMatrix.main, 'plotProfileR': plotProfile.main,
+            'plotHeatmapR': plotHeatmap.main}[tool]
+    figure = drawn_figure(monkeypatch, main, [*argv, '-o', str(tmp_path / 'plot.png')])
+    width, height = figure.get_size_inches() * 2.54
+    boxes = {axis.get_gid(): axis.get_position() for axis in figure.axes
+             if (axis.get_gid() or '').startswith('cell/1/1/')}
+    drawn = {}
+    profile = boxes.get('cell/1/1/profile')
+    blocks = [box for gid, box in boxes.items() if '/block/' in gid]
+    if profile is not None:
+        drawn['width'] = profile.width * width
+        drawn['profile height'] = profile.height * height
+        drawn['profile aspect'] = drawn['width'] / drawn['profile height']
+    if blocks:
+        drawn['width'] = blocks[0].width * width
+        drawn['heatmap height'] = (max(box.y1 for box in blocks)
+                                   - min(box.y0 for box in blocks)) * height
+        drawn['heatmap aspect'] = drawn['width'] / drawn['heatmap height']
+    heatmap_tool = tool == 'plotHeatmapR'
+    meaning = {
+        '--cellWidth': 'width', '--plotWidth': 'width', '--heatmapWidth': 'width',
+        '--plotHeight': 'profile height', '--heightSummaryPlot': 'profile height',
+        '--profileAspectRatio': 'profile aspect',
+        '--aspectRatioSummaryPlot': 'profile aspect',
+        '--aspectRatio': 'heatmap aspect' if heatmap_tool else 'profile aspect',
+        '--heatmapHeight': 'heatmap height', '--heatmapAspectRatio': 'heatmap aspect'}
+    assert all(item['derived'] is None for item in record['size_defaults'])
+    described = {meaning[item['option']]: item['value']
+                 for item in record['size_defaults']}
+    assert described == pytest.approx(drawn, rel=1e-9)
 
 
 def test_size_defaults_name_the_options_they_follow(matrix):

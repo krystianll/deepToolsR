@@ -5,7 +5,13 @@ import importlib.metadata
 import inspect
 import types
 
+import matplotlib
 import pytest
+
+# Every test draws with the Agg backend, whatever the platform default is
+# (macosx on macOS) and whichever test module happens to be imported first:
+# pyplot figures on another backend measure text differently.
+matplotlib.use("Agg")
 
 REFERENCE_SKIP = "requires original deepTools 3.5.6"
 

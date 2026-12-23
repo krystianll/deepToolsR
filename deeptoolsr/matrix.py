@@ -218,6 +218,9 @@ class Labels:
     group_keys: tuple[str, ...]
     groups: tuple[str, ...]
     samples: tuple[str, ...]
+    # The --regionsLabel entries for clusters that did not form, dropped
+    # (an ``unformed_labels`` PreparationWarning), or None.
+    unformed: object = None
 
 
 @dataclass(frozen=True)
@@ -273,6 +276,9 @@ class RowLayout:
     silhouette: np.ndarray | None = None
     # Set by ``sort``: True for each source row whose sort key is missing.
     missing_keys: np.ndarray | None = None
+    # Set by ``prepare``: the groups the ordering formed, before a merge and
+    # --arrangeGroups, as (number, automatic name, regions).
+    formed_groups: tuple = ()
     _digests: dict = field(default_factory=dict, init=False, compare=False,
                            repr=False)
 

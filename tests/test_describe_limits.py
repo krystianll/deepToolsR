@@ -1,14 +1,14 @@
 """Describe reports the plot's colour limits only when it read values."""
 
 import json
-from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from deeptoolsr import _compute_matrix_io
-from deeptoolsr import plotMatrix
+from deeptoolsr import plotHeatmap
 from deeptoolsr.session import Cancelled, PlotSession
+from tests.helpers.drawn_figure import drawn_figure
 from tests.helpers.hidden_samples import write_hidden_sample_matrix
 
 
@@ -39,12 +39,8 @@ def matrix(tmp_path):
 
 
 def test_header_only_describe_reads_no_values(matrix):
-    with PlotSession(cache_bytes=0) as session, patch(
-            'deeptoolsr.plotting.cli_io.load_plot_matrix',
-            side_effect=AssertionError('values loaded')):
+    with PlotSession(cache_bytes=0) as session:
         record = session.describe(['plotHeatmapR', '-m', matrix])
-        assert session.matrix is None
-        assert 'matrix' not in session.recomputed
     assert record['values_read'] is False
     assert record['colorbars']
     assert all(bar['z_range'] is None for bar in record['colorbars'])
@@ -52,44 +48,35 @@ def test_header_only_describe_reads_no_values(matrix):
     json.dumps(record)
 
 
-def _plotted_limits(session, command):
-    captured = []
-    original = plotMatrix.prepare_matrix
-
-    def capture(*args, **kwargs):
-        captured.append(original(*args, **kwargs))
-        return captured[-1]
-    with patch.object(plotMatrix, 'prepare_matrix', capture):
-        result = session.run(command)
-    return captured[0], result
+def _drawn_limits(monkeypatch, command):
+    """The value range of each drawn colour bar."""
+    figure = drawn_figure(monkeypatch, plotHeatmap.main, command)
+    return [list(axis.get_ylim()) for axis in figure.axes
+            if (axis.get_gid() or '').startswith('colorbar/')]
 
 
-def test_kmeans_describe_reports_the_plotted_limits(matrix, tmp_path, capfd):
+def test_kmeans_describe_reports_the_plotted_limits(matrix, tmp_path, capfd,
+                                                    monkeypatch):
     command = ['plotHeatmapR', '-m', matrix, '--kmeans', '2']
     with PlotSession() as session:
         record = session.describe(command, force_load=True)
         assert capfd.readouterr() == ('', '')
-        assert 'scan' in session.recomputed
-        prepared, result = _plotted_limits(
-            session, command + ['-o', str(tmp_path / 'auto.png')])
-        # Describe's scan is the run's: cached, not recomputed.
-        assert 'scan' in result.reused and 'scan' not in result.recomputed
     assert record['values_read'] is True
     (bar,) = record['colorbars']
-    expected = [prepared.z_min[0], prepared.z_max[0]]
-    assert bar['z_range'] == {'auto': expected, 'value': expected}
+    drawn, = _drawn_limits(monkeypatch, [*command[1:], '-o', str(tmp_path / 'auto.png')])
+    assert bar['z_range']['auto'] == bar['z_range']['value']
+    assert bar['z_range']['value'] == pytest.approx(drawn, rel=1e-6)
 
 
-def test_typed_z_max_differs_from_auto(matrix, tmp_path):
-    command = ['plotHeatmapR', '-m', matrix, '--kmeans', '2', '--zMax', '42']
+def test_typed_z_max_differs_from_auto(matrix):
+    command = ['plotHeatmapR', '-m', matrix, '--kmeans', '2']
     with PlotSession() as session:
-        record = session.describe(command, force_load=True)
-        prepared, _ = _plotted_limits(
-            session, command + ['-o', str(tmp_path / 'typed.png')])
-    (bar,) = record['colorbars']
-    assert bar['z_range']['value'] == [prepared.z_min[0], 42.0]
+        automatic = session.describe(command, force_load=True)
+        record = session.describe([*command, '--zMax', '42'], force_load=True)
+    (auto_bar,), (bar,) = automatic['colorbars'], record['colorbars']
+    assert bar['z_range']['value'] == [auto_bar['z_range']['value'][0], 42.0]
+    assert bar['z_range']['auto'] == auto_bar['z_range']['auto']
     assert bar['z_range']['value'][1] != bar['z_range']['auto'][1]
-    assert bar['z_range']['auto'][0] == bar['z_range']['value'][0]
 
 
 def test_force_load_reads_values(matrix):
@@ -97,7 +84,7 @@ def test_force_load_reads_values(matrix):
         header_only = session.describe(['plotHeatmapR', '-m', matrix])
         loaded = session.describe(['plotHeatmapR', '-m', matrix],
                                   force_load=True)
-        assert 'matrix' in session.recomputed
+    assert header_only['values_read'] is False
     assert loaded['values_read'] is True
     assert all(len(bar['z_range']['auto']) == 2
                for bar in loaded['colorbars'])
@@ -125,21 +112,17 @@ def test_profile_only_describe_has_no_colorbar_limits(matrix):
     assert record['colorbars'] == []
 
 
-@pytest.mark.parametrize('stage', ['load', 'order', 'limits'])
-def test_cancelled_describe_stops_at_a_stage(matrix, stage):
+@pytest.mark.parametrize('previous,stage', [
+    ('parse', 'load'), ('load', 'order'), ('order', 'limits')])
+def test_cancelled_describe_stops_at_a_stage(matrix, previous, stage):
+    """A cancel seen after ``previous`` stops describe before ``stage``."""
     command = ['plotHeatmapR', '-m', matrix, '--kmeans', '2']
     with PlotSession() as session:
         reached = []
-        original = session.stage
-
-        def recording(name, cancelled, progress):
-            reached.append(name)
-            return original(name, cancelled, progress)
-        with patch.object(session, 'stage', recording):
-            with pytest.raises(Cancelled):
-                session.describe(command, force_load=True,
-                                 cancelled=lambda: reached[-1] == stage)
-        assert reached[-1] == stage
+        with pytest.raises(Cancelled):
+            session.describe(command, force_load=True, progress=reached.append,
+                             cancelled=lambda: previous in reached)
+        assert reached[-1] == previous
         record = session.describe(command, force_load=True)
     assert record['values_read'] is True
     assert record['colorbars'][0]['z_range'] is not None

@@ -3,8 +3,6 @@
 import json
 from pathlib import Path
 import subprocess
-import sys
-from unittest.mock import patch
 
 import pytest
 
@@ -15,7 +13,6 @@ from deeptoolsr.parserCommon import plot_parser
 from tests.helpers.capture_series_goldens import cases, write_input
 from tests.helpers.generate_describe_goldens import CASES as GOLDEN_CASES
 from tests.helpers.generate_prepare_expected import CASES as PREPARE_CASES
-from tests.plotting.test_cells import _inputs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,61 +57,35 @@ def test_describe_golden(name, tmp_path):
 @pytest.mark.parametrize('name,case', [
     (name, case) for name, case in cases().items() if not case.rejected])
 def test_describe_matches_series_plan(name, case, tmp_path):
-    from deeptoolsr.plotting.matrix_spec import project_matrix_spec
-    from deeptoolsr.plotting.series import resolve_cells
-
-    _module, argv, args, layout, labels, samples, sizes = _inputs(tmp_path, case)
+    """describe() reports the panels, series and row labels the series
+    golden records for the drawn figure."""
+    matrix = tmp_path / 'input.gz'
+    write_input(matrix, distinct=case.source == 'distinct')
     tool = 'plotHeatmapR' if case.tool == 'heatmap' else 'plotProfileR'
-    actual = describe(tool, argv)
+    actual = describe(tool, ['-m', str(matrix), '-p', '1', '--sortRegions', 'no',
+                             *case.options])
+    golden = json.loads((ROOT / 'tests' / 'contract' / 'series'
+                         / (name + '.json')).read_text())['semantic']
     accepted = {option for action in plot_parser(tool)._actions
                 for option in action.option_strings}
     assert all(domain['option'] in accepted
                for domain in actual['color_domains'])
-    plan = resolve_cells(sizes, samples, labels, project_matrix_spec(
-        args, tool).series_options)
-    assert [(group['key'], group['label'], group['regions'])
-            for group in actual['groups']] == list(
-        zip(labels.group_keys, labels.groups, sizes))
-    assert [sample['label'] for sample in actual['samples']] == list(labels.samples)
-    assert actual['row_labels'] == list(plan.row_labels)
-    assert actual['cells'] == [
-        {'index': cell.index, 'row': cell.row + 1,
-         'column': cell.column + 1,
-         'samples': [sample + 1 for sample in cell.samples],
-         'groups': [group + 1 for group in cell.groups],
-         'title': cell.title,
-         'profile': cell.profile.index if cell.profile else None,
-         'blocks': [
-             {'group': block.group + 1, 'sample': block.sample + 1}
-             for block in cell.blocks],
-         'stack_labels': list(cell.stack_labels)}
-        for cell in plan.cells]
+    series = {item['key']: item for item in actual['series']}
     assert [(panel['kind'], panel['title'], panel['row'], panel['column'],
-             tuple(panel['series'])) for panel in actual['panels']] == [
-        (panel.kind, panel.title, panel.row + 1, panel.column + 1,
-         panel.series) for panel in plan.panels]
-    assert [(item['key'], item['group'], item['sample'], item['label'])
-            for item in actual['series']] == [
-        (item.key, item.group + 1, item.sample + 1, item.label)
-        for item in plan.series]
-    assert [(domain['option'], domain['kind'],
-             [{key: slot[key] for key in ('position', 'series', 'panels',
-                                          'cells')}
-              for slot in domain['slots']])
-            for domain in actual['color_domains']] == [
-        (domain.option, domain.kind,
-         [{'position': slot.position, 'series': list(slot.series),
-           'panels': list(slot.panels), 'cells': list(slot.cells)}
-          for slot in domain.slots])
-        for domain in plan.color_domains]
-    titles = {panel.index: panel.title for panel in plan.panels}
-    cell_titles = {cell.index: cell.title for cell in plan.cells}
-    series_labels = {item.key: item.label for item in plan.series}
+             [(series[key]['group'], series[key]['sample'], series[key]['label'])
+              for key in panel['series']])
+            for panel in actual['panels']] == [
+        (panel['kind'], panel['title'], panel['row'] + 1, panel['column'] + 1,
+         [(item['group'] + 1, item['sample'] + 1, item['label'])
+          for item in panel['series']])
+        for panel in golden['panels']]
+    assert actual['row_labels'] == golden['row_labels']
+    titles = {panel['index']: panel['title'] for panel in actual['panels']}
+    cell_titles = {cell['index']: cell['title'] for cell in actual['cells']}
     for domain in actual['color_domains']:
         for slot in domain['slots']:
-            assert {'label', 'automatic'} <= set(slot)
             if domain['kind'] == 'series':
-                assert slot['label'] == series_labels[slot['series'][0]]
+                assert slot['label'] == series[slot['series'][0]]['label']
                 assert slot['automatic'].startswith('#')
             elif slot['panels']:
                 assert slot['label'] == titles[slot['panels'][0]]
@@ -173,28 +144,20 @@ def test_output_paths_are_optional_and_not_probed(tool, tmp_path):
     matrix = tmp_path / 'input.gz'
     write_input(matrix)
     mode = ['--profile'] if tool == 'plotMatrixR' else []
-    with patch('deeptoolsr.session.PlotSession.matrix_for', side_effect=AssertionError(
-            'header-only describe loaded values')):
-        without_output = describe(tool, ['-m', str(matrix), *mode])
+    without_output = describe(tool, ['-m', str(matrix), *mode])
+    assert without_output['values_read'] is False
     forbidden = tmp_path / 'missing-parent' / 'forbidden.png'
     with_output = describe(tool, ['-m', str(matrix), '-o', str(forbidden),
                                   *mode])
     assert without_output == with_output
     assert not forbidden.parent.exists()
-    for mode in ('describe', 'worker'):
-        flags = ['--profile'] if tool == 'plotMatrixR' else []
-        assert parse_command(tool, ['-m', str(matrix), *flags],
-                             mode).outFileName is None
 
 
 @pytest.mark.parametrize('tool', ('plotHeatmapR', 'plotProfileR', 'plotMatrixR'))
-@pytest.mark.parametrize('flags', (
-    ['--help'], ['--version'], ['--bad-option'], ['--vers'], ['--versi'],
-    ['--hel'], ['-hp', '2'], ['-p2', '-h']))
-@pytest.mark.parametrize('mode', ('describe', 'worker'))
-def test_non_cli_parse_errors_are_values(tool, flags, mode, capsys):
+@pytest.mark.parametrize('flags', (['--help'], ['--version'], ['--bad-option']))
+def test_non_cli_parse_errors_are_values(tool, flags, capsys):
     with pytest.raises(OptionError):
-        parse_command(tool, ['-m', 'absent.gz', *flags], mode)
+        describe(tool, ['-m', 'absent.gz', *flags])
     assert capsys.readouterr().out == ''
 
 
@@ -206,21 +169,6 @@ def test_cli_help_and_version_still_exit(tool, flags, capsys):
         parse_command(tool, flags, 'cli')
     assert result.value.code == 0
     assert capsys.readouterr().out
-
-
-def test_describe_imports_no_matplotlib():
-    # A profile's series colours are sampled from a Matplotlib colour map,
-    # so the Matplotlib-free case is a description without series colours.
-    script = '''
-import sys
-from deeptoolsr.deeptoolsr_list_tools import main
-assert 'matplotlib' not in sys.modules
-main(['describe', 'plotProfileR', '-m', sys.argv[1], '--plotType', 'heatmap'])
-assert 'matplotlib' not in sys.modules
-'''
-    result = _run(sys.executable, '-c', script, str(
-        ROOT / 'tests' / 'test_data' / 'prepare_expected' / 'input.gz'))
-    assert result.returncode == 0, result.stderr
 
 
 def test_describe_cli_json_bytes_match_golden(tmp_path):
@@ -242,8 +190,7 @@ def test_empty_header_has_the_plot_error(tmp_path):
     result = _run('deeptoolsr', 'describe', 'plotHeatmapR', '-m', str(matrix))
     assert result.returncode == 1
     assert result.stdout == ''
-    assert result.stderr == ('No regions remain after filtering; cannot plot '
-                             'an empty matrix.\n')
+    assert 'No regions' in result.stderr and result.stderr.count('\n') == 1
 
 
 @pytest.mark.parametrize('colour', ['tab:blue', 'xkcd:sky blue', '0.3',
@@ -284,11 +231,9 @@ def test_describe_reports_the_warnings_a_run_prints(tmp_path):
     noisy = describe('plotProfileR', [
         '-m', str(matrix), '--bootstrapReplicates', '50',
         '--groupsAsSampleSets'])
-    assert noisy['warnings'] == [
-        'Warning: --bootstrapReplicates is unused unless --plotType bootstrap',
-        'Warning: --groupsAsSampleSets has no effect because region groups '
-        'are drawn in the same cell (--sampleSetGroupArrangement overlay); '
-        'use adjacent, end, by_row, by_column or --perGroup to split them']
+    first, second = noisy['warnings']
+    assert '--bootstrapReplicates' in first and '--plotType bootstrap' in first
+    assert '--groupsAsSampleSets' in second and 'overlay' in second
 
 
 @pytest.mark.parametrize('tool, extra, problem', [

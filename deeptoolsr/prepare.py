@@ -169,6 +169,16 @@ def _surface_parse_data_error(error, mode, tool, args, parser, emit):
     raise SystemExit(str(error)) from error
 
 
+def parse_values(tool, raw, mode):
+    """Only argparse's own checks (value types and choices) of ``raw``:
+    the parser and its namespace, before any rule between options."""
+    from deeptoolsr import parserCommon
+
+    parser = parserCommon.plot_parser(tool, full_color_help=mode == 'cli')
+    _configure_parse_mode(parser, mode)
+    return parser, parser.parse_args(raw)
+
+
 def parse_command(tool, argv=None, mode='cli', emit=None):
     """Parse and validate either plot command for CLI, metadata, or worker use."""
     if mode not in ('cli', 'describe', 'worker'):
@@ -178,10 +188,8 @@ def parse_command(tool, argv=None, mode='cli', emit=None):
     from deeptoolsr import parserCommon
     from deeptoolsr.numeric_validation import specified_options
 
-    parser = parserCommon.plot_parser(tool, full_color_help=mode == 'cli')
     raw = list(sys.argv[1:] if argv is None else argv)
-    _configure_parse_mode(parser, mode)
-    args = parser.parse_args(raw)
+    parser, args = parse_values(tool, raw, mode)
     if args.matrixFile is None:
         # Not ``required`` in argparse, so the pinned parser contract keeps
         # its shape; the usage error is argparse's own.
@@ -455,7 +463,16 @@ def _group_order(args, header, k, selection):
     return tuple(order)
 
 
-def _common_spec(args, header):
+def rows_shown(args):
+    """Whether a request shows its row order: a heatmap, the sorted regions
+    or the plotted matrix."""
+    return bool(args.show_heatmap or args.outFileSortedRegions is not None or
+                args.outFileSortedRegionsPerGroup is not None or
+                args.outFileNameMatrix is not None)
+
+
+def _common_spec(args, header, shown=None):
+    """The request's DataSpec; ``shown`` overrides ``rows_shown(args)``."""
     # Sample names resolve against the displayed labels (--samplesLabel).
     sample_labels = (
         display_sample_labels(args.samplesLabel, header)
@@ -471,10 +488,8 @@ def _common_spec(args, header):
     # Keep the heatmap sample-index check that the old consumed path ran.
     # Exported rows are sorted within each group or cluster, as drawn.
     consumed = (args.sortRegions not in ('no', 'keep') and (
-        args.show_heatmap or args.quantileSortedRegions > 1 or
-        args.outFileSortedRegions is not None or
-        args.outFileSortedRegionsPerGroup is not None or
-        args.outFileNameMatrix is not None))
+        (rows_shown(args) if shown is None else shown) or
+        args.quantileSortedRegions > 1))
     if (args.show_heatmap and args.sortRegions == 'keep' and
             sort_samples is not None):
         _sample_columns(sort_samples, header, '--sortUsingSamples')
@@ -617,12 +632,15 @@ def prepare(matrix, spec, threads):
     # are merged first and sorted as a whole.
     if spec.quantiles > 1:
         layout = _sorted(matrix, layout, spec, threads, warnings)
+    formed = tuple(
+        (origin.source + 1, layout.base_names[origin.source], int(size))
+        for origin, size in zip(layout.origins, np.diff(layout.group_bounds)))
     layout = _regroup(layout, spec, warnings, sized=True)
     if spec.quantiles == 1:
         layout = _sorted(matrix, layout, spec, threads, warnings)
     layout = _silhouette_prepared(matrix, layout, spec, threads, warnings)
     layout, arranged = arrange_groups(layout, spec)
-    return layout, tuple(warnings) + arranged
+    return replace(layout, formed_groups=formed), tuple(warnings) + arranged
 
 
 def predict_layout(header, spec):
@@ -682,7 +700,11 @@ def _regroup(layout, spec, warnings, *, sized):
     """
     merge_keys = spec.merge_keys
     if merge_keys:
-        merge_keys = region_names(merge_keys, layout.base_names) or ()
+        dropped = []
+        merge_keys = region_names(merge_keys, layout.base_names,
+                                  defined=spec.cluster_k, dropped=dropped) or ()
+        if dropped:
+            warnings.append(unformed_labels(dropped, layout, spec))
     sizes = np.diff(layout.group_bounds)
     small = np.flatnonzero(sizes / layout.nrows < 5.0 / 1000) if sized else ()
     if len(small):
@@ -766,7 +788,16 @@ def _label_count_collected(labels, count, option, target):
     return True
 
 
-def region_names(labels, names, option='--regionsLabel'):
+def unformed_labels(dropped, layout, spec):
+    """The warning for --regionsLabel entries of clusters that did not form."""
+    return PreparationWarning('unformed_labels', (
+        tuple(number for number, _ in dropped),
+        tuple(label for _, label in dropped), len(layout.base_names),
+        spec.cluster_k))
+
+
+def region_names(labels, names, option='--regionsLabel', *, defined=None,
+                 dropped=None):
     """The region group names ``labels`` (--regionsLabel) give, or None.
 
     ``names`` are the groups' own names: the matrix groups (or clusters)
@@ -776,13 +807,18 @@ def region_names(labels, names, option='--regionsLabel'):
     plain entries mixed with them must name every unassigned group, in
     order. A wrong count or an out-of-range ``N=`` raises, or describe
     collects it and those groups keep their own names (None when nothing
-    applies).
+    applies). ``defined`` (with clustering, k) counts groups that may not
+    have formed: an entry for one of those (``N=``, or a plain list naming
+    every defined group) is left out and added to ``dropped`` as
+    ``(number, label)``.
     """
     if not labels:
         return None
     from deeptoolsr.plotting.series import (
         AssignmentIndexError, _assignment_error, parse_index_spec)
+    defined = max(defined or 0, len(names))
     result = list(names)
+    left_out = {}
     assigned = set()
     plain = []
     for label in labels:
@@ -791,19 +827,31 @@ def region_names(labels, names, option='--regionsLabel'):
             plain.append(label)
             continue
         try:
-            indices = parse_index_spec(parts[0], len(names))
-        except AssignmentIndexError as error:
-            _assignment_error(error, option, 'region group', None)
+            indices = parse_index_spec(parts[0], defined)
+        except AssignmentIndexError:
+            indices = None
+        if indices is None:
+            try:  # past every defined group: the error names the formed ones
+                parse_index_spec(parts[0], len(names))
+            except AssignmentIndexError as error:
+                _assignment_error(error, option, 'region group', None)
             continue
         for index in indices:
-            result[index] = decode_text_escapes(parts[1])
+            (result if index < len(names) else left_out)[index] = \
+                decode_text_escapes(parts[1])
         assigned.update(indices)
-    free = [index for index in range(len(names)) if index not in assigned]
-    if plain and _label_count_collected(plain, len(free), option,
-                                        'region group'):
-        plain = ()
+    free = [index for index in range(defined) if index not in assigned]
+    formed = [index for index in free if index < len(names)]
+    if len(plain) != len(free):
+        free = formed
+        if plain and _label_count_collected(plain, len(free), option,
+                                            'region group'):
+            plain = ()
     for index, label in zip(free, plain):
-        result[index] = decode_text_escapes(label)
+        (result if index < len(names) else left_out)[index] = \
+            decode_text_escapes(label)
+    if dropped is not None:
+        dropped.extend((index + 1, left_out[index]) for index in sorted(left_out))
     return tuple(result) if plain or assigned else None
 
 
@@ -816,14 +864,17 @@ def _quiet_region_names(labels, names):
 def resolve_labels(layout, *, regions_label=None, samples_label=None,
                    show_counts=False, counts=None, header,
                    samples_label_option='--samplesLabel',
-                   regions_label_option='--regionsLabel'):
+                   regions_label_option='--regionsLabel', spec=None):
     """Replay labels at their original group positions without numeric work.
 
     A --regionsLabel count that differs from the region groups raises, or
     describe collects it and the groups keep their own names.
     """
+    dropped = []
     names = (region_names(regions_label, layout.base_names,
-                          regions_label_option) or layout.base_names)
+                          regions_label_option,
+                          defined=spec and spec.cluster_k, dropped=dropped)
+             or layout.base_names)
     keys = tuple(names[origin.source] for origin in layout.origins)
     if counts is None:
         counts = np.diff(layout.group_bounds).tolist()
@@ -831,7 +882,8 @@ def resolve_labels(layout, *, regions_label=None, samples_label=None,
         f'{key} [n = {counts[index]:,}]' if show_counts and key else key
         for index, key in enumerate(keys))
     return Labels(keys, groups, _sample_labels(samples_label, header,
-                                               samples_label_option))
+                                               samples_label_option),
+                  unformed_labels(dropped, layout, spec) if dropped else None)
 
 
 def _sample_labels(samples_label, header, option):
@@ -869,14 +921,15 @@ def resolve_prepared_labels(layout, spec, *, regions_label=None,
         else regions_label, samples_label=samples_label,
         show_counts=show_counts, counts=counts, header=header,
         samples_label_option=samples_label_option,
-        regions_label_option=regions_label_option)
+        regions_label_option=regions_label_option, spec=spec)
 
 
 def warning_text(warning, layout, *, regions_label=None):
     """Format a preparation warning at the CLI boundary."""
     kind, data = warning.kind, warning.data
     if kind == 'empty_groups':
-        return 'WARNING: omitting {} empty region groups.\n'.format(*data)
+        count = data[0]
+        return 'WARNING: omitting {} empty region group{}.\n'.format(count, '' if count == 1 else 's')
     if kind == 'unpopulated_clusters':
         return ('WARNING: requested {} clusters, but only {} populated '
                 'clusters could be formed.\n').format(*data)
@@ -896,6 +949,14 @@ def warning_text(warning, layout, *, regions_label=None):
         name = names[origin.source]
         return ("WARNING: Group '{}' is too small for plotting, you might "
                 'want to remove it. \n').format(name)
+    if kind == 'unformed_labels':
+        numbers, labels, formed, k = data
+        one = len(numbers) == 1
+        return ('WARNING: --regionsLabel: group{} {} {} not formed ({} of {} '
+                'clusters); dropping {} label{} {}.\n').format(
+            '' if one else 's', ', '.join(map(str, numbers)),
+            'was' if one else 'were', formed, k, 'its' if one else 'their',
+            '' if one else 's', ', '.join(f"'{label}'" for label in labels))
     if kind == 'arranged_groups_missing':
         missing, drawn, formed, k = data
         listed = ', '.join(map(str, missing))

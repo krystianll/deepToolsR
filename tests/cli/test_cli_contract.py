@@ -2,6 +2,7 @@
 
 import argparse
 import importlib
+import inspect
 import json
 import re
 import subprocess
@@ -15,6 +16,7 @@ from deeptoolsr import plotHeatmap, plotMatrix, plotProfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = Path(__file__).parent.parent / 'contract' / 'cli_options.json'
+FUNCTIONS = SNAPSHOT.with_name('functions.json')
 MATRIX = Path(__file__).parent.parent / 'test_data' / 'computeMatrixOperations.mat.gz'
 TOOLS = {
     'computeMatrixR': 'computeMatrix',
@@ -85,6 +87,70 @@ def test_cli_parser_snapshot(request):
         SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
         SNAPSHOT.write_text(json.dumps(current, indent=2) + '\n')
     assert current == json.loads(SNAPSHOT.read_text())
+
+
+def _function_api():
+    """Every public name of deeptoolsr.api: a function's parameters, a result type's fields."""
+    from deeptoolsr import api
+    record = {}
+    for name in api.__all__:
+        value = getattr(api, name)
+        if hasattr(value, '_fields'):
+            record[name] = {'fields': list(value._fields)}
+        else:
+            record[name] = {'parameters': [
+                [p.name, p.kind.name, None if p.default is p.empty else _stable_repr(p.default)]
+                for p in inspect.signature(value).parameters.values()]}
+    return record
+
+
+def test_function_api_snapshot(request):
+    # The function API is a public contract: any change to it must be deliberate.
+    current = _function_api()
+    if request.config.getoption('--update-contract'):
+        FUNCTIONS.write_text(json.dumps(current, indent=2) + '\n')
+    assert current == json.loads(FUNCTIONS.read_text())
+
+
+def test_plot_functions_take_plot_matrix_r_options():
+    """Each plotMatrixR option outside the source, output and execution
+    stages is an argument (snake_case of its destination) of the step that
+    owns its stage, and of describe_plot; a default shown as a value is the
+    parser's default in Python form."""
+    from deeptoolsr import api
+    from deeptoolsr.session import OPTION_STAGES
+
+    renamed = {'quantileSortedRegions': 'quantiles', 'show_heatmap': 'heatmap',
+               'show_profile': 'profile'}
+    owners = {'order': api.order_regions, 'statistics': api.profile_statistics}
+    steps = (api.order_regions, api.profile_statistics, api.plot_matrix)
+    parameters = {step: inspect.signature(step).parameters
+                  for step in (*steps, api.describe_plot)}
+    expected, ordered = set(), set()
+    for action in plotMatrix.parse_arguments()._actions:
+        stage = OPTION_STAGES.get(action.dest)
+        if stage in (None, 'source', 'output', 'execution', 'ignored'):
+            continue
+        name = renamed.get(action.dest) or re.sub(
+            r'(?<!^)(?=[A-Z])', '_', action.dest).lower()
+        expected.add(name)
+        if stage == 'order':
+            ordered.add(name)
+        default = ({'yes': True, 'no': False}.get(action.default, action.default)
+                   if isinstance(action.default, str) else action.default)
+        # The profile panel is plot_matrix's statistics argument.
+        assert name == 'profile' or name in parameters[
+            owners.get(stage, api.plot_matrix)], name
+        for step, arguments in parameters.items():
+            if name in arguments:
+                value = arguments[name].default
+                assert value is None or value == default, (step.__name__, name)
+    assert set(parameters[api.describe_plot]) == expected | {'file', 'config'}
+    assert expected - {'profile'} <= set().union(*map(parameters.get, steps))
+    # Labels change the rows only through a merge or names, so order_regions
+    # takes them too.
+    assert set(parameters[api.order_regions]) & expected == ordered | {
+        'regions_label', 'samples_label'}
 
 
 @pytest.mark.parametrize('tool', TOOLS)
@@ -192,19 +258,14 @@ def test_plot_compatibility_warnings(tmp_path, capsys, tool, extra, warning):
     assert warning in capsys.readouterr().err
 
 
-def test_bad_colormap_is_rejected_before_rendering(tmp_path, monkeypatch):
-    # Colormap names are resolved in the heatmap scale setup, before axes
-    # exist. Figure.savefig must remain unreachable for this invalid input.
-    from matplotlib.figure import Figure
-
-    def forbidden_save(*_args, **_kwargs):
-        raise AssertionError('invalid colormap reached rendering')
-
-    monkeypatch.setattr(Figure, 'savefig', forbidden_save)
+def test_bad_colormap_is_rejected_before_rendering(tmp_path, capsys):
     output = tmp_path / 'out.png'
-    with pytest.raises((SystemExit, ValueError)):
+    with pytest.raises(SystemExit) as caught:
         plotHeatmap.main(['-m', str(MATRIX), '-o', str(output),
                           '--colorMap', 'not_a_colormap'])
+    assert caught.value.code == 2
+    err = capsys.readouterr().err
+    assert '--colorMap' in err and 'not_a_colormap' in err
     assert not output.exists()
 
 

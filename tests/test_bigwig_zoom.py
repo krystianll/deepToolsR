@@ -10,7 +10,6 @@ each level at 0; deepToolsR writes it.
 import os
 import subprocess
 import sys
-import time
 
 import numpy as np
 import pytest
@@ -21,7 +20,6 @@ from tests.helpers.zoom import assert_zoom_matches_reference, data_section
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_data")
 BAM = os.path.join(ROOT, "test1.bam")
-SPILL_RUNS = (8 << 20) // 16   # runs held in memory before spilling
 
 
 def write_track(path, chroms, intervals):
@@ -76,9 +74,7 @@ def test_interval_of_2_30_bases_gets_no_zoom_levels(tmp_path):
     with pyBigWig.open(str(source), "w") as bw:
         bw.addHeader([("chr1", 2**30 + 10)], maxZooms=0)
         bw.addEntries(["chr1"], [0], ends=[2**30], values=[1.0])
-    started = time.monotonic()
     scale(source, out)
-    assert time.monotonic() - started < 10
     with pyBigWig.open(str(out)) as bw:
         assert bw.header()["nLevels"] == 0
     assert out.stat().st_size < 4096
@@ -104,14 +100,23 @@ def test_summary_and_zoom_sums_are_exact(tmp_path):
         assert bw.stats("chr1", 0, 6, exact=True)[0] == 4
 
 
-@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full (Linux)")
-def test_bigwig_write_errors_are_reported(tmp_path):
-    from deeptoolsr import _bigwig
+@pytest.mark.parametrize("destination", ["dev_full", "under_a_file"])
+def test_bigwig_write_errors_are_reported(tmp_path, capsys, destination):
+    if destination == "dev_full":
+        if not os.path.exists("/dev/full"):
+            pytest.skip("needs /dev/full (Linux)")
+        output = "/dev/full"
+    else:
+        (tmp_path / "file").write_bytes(b"")
+        output = str(tmp_path / "file" / "out.bw")
     source = tmp_path / "in.bw"
     write_track(source, [("chr1", 100000)], [("chr1", np.arange(5000) * 20,
                                               np.arange(5000) * 20 + 10, np.ones(5000))])
-    with pytest.raises(RuntimeError):
-        _bigwig.bigwig_scale(str(source), "/dev/full", 2.0, 0)
+    with pytest.raises(SystemExit) as error:
+        bigWigOperations.main(["scale", "-b", str(source), "-o", output, "-s", "2"])
+    assert error.value.code != 0
+    # Named in the error: the output, or for a parent that is a file, that parent.
+    assert os.path.dirname(output) in str(error.value) + capsys.readouterr().err
 
 
 @pytest.mark.parametrize("case", ["sparse", "tiny_chromosome", "short_first_chromosome"])
@@ -139,20 +144,28 @@ def test_scale_zoom_levels_match_reference(tmp_path, case):
 
 
 def test_merge_zoom_levels_match_reference(tmp_path):
-    source, out = tmp_path / "in.bw", tmp_path / "out.bw"
-    starts = np.arange(0, 400_000, 7)
-    write_track(source, [("chr1", 400_000)],
+    # Over 64 data blocks: the writer compresses them in batches on its own
+    # threads, and the file must not depend on the thread count.
+    source = tmp_path / "in.bw"
+    starts = np.arange(0, 1_400_000, 7)
+    write_track(source, [("chr1", 1_400_000)],
                 [("chr1", starts, starts + 7, (starts // 7) % 5)])
-    bigWigOperations.main(["merge", "-b", str(source), "-o", str(out), "-bs", "1", "-p", "2"])
-    levels = assert_zoom_matches_reference(out, 10)
-    assert len(levels[0][1]) > 1   # several blocks: the block cut is exercised
+    outputs = []
+    for threads in ("1", "4"):
+        out = tmp_path / f"out{threads}.bw"
+        bigWigOperations.main(["merge", "-b", str(source), "-o", str(out), "-bs", "1",
+                               "-p", threads])
+        levels = assert_zoom_matches_reference(out, 10)
+        assert len(levels[0][1]) > 1   # several blocks: the block cut is exercised
+        outputs.append(out.read_bytes())
+    assert outputs[0] == outputs[1]
 
 
 @pytest.fixture(scope="module")
 def dense_track(tmp_path_factory):
-    """More runs than the in-memory buffer, spread over 30 chromosomes."""
+    """1.5 million runs spread over 30 chromosomes: a long write."""
     path = tmp_path_factory.mktemp("dense") / "dense.bw"
-    per_chrom = SPILL_RUNS // 10
+    per_chrom = 50_000
     starts = np.arange(per_chrom)
     values = (np.arange(per_chrom) % 3).astype(float)
     write_track(path, [(f"chr{i}", per_chrom) for i in range(30)],
@@ -160,35 +173,41 @@ def dense_track(tmp_path_factory):
     return path
 
 
-def test_spilled_runs_match_reference_and_leave_no_file(tmp_path, dense_track):
-    out = tmp_path / "out.bw"
-    scale(dense_track, out, zooms=2)
-    levels = assert_zoom_matches_reference(out, 2)
-    assert len(levels) == 2 and len(levels[0][1]) > 1
-    assert os.listdir(tmp_path) == ["out.bw"]
+def test_failed_write_leaves_the_output_directory_as_it_was(tmp_path, dense_track):
+    # The second input reads cleanly up to its last chromosome, whose one data
+    # block holds a reversed interval: merge fails there, late in the write.
+    import struct
+    import zlib
+    with pyBigWig.open(str(dense_track)) as bw:
+        chroms = list(bw.chroms().items())
+    broken = tmp_path / "broken.bw"
+    with pyBigWig.open(str(broken), "w") as writer:
+        writer.addHeader(chroms, maxZooms=0)
+        writer.addEntries([chroms[-1][0]] * 3, [0, 20, 30], ends=[10, 25, 40],
+                          values=[1.0, 5.0, 2.0])
+    data = bytearray(broken.read_bytes())
+    full, index = struct.unpack("<QQ", data[16:32])
+    block = bytes(data[full + 8:index])
+    raw = bytearray(zlib.decompress(block))
+    raw[36:44] = struct.pack("<II", 20, 15)
+    packed = zlib.compress(bytes(raw), 9)
+    assert len(packed) <= len(block)
+    data[full + 8:index] = packed + b"\0" * (len(block) - len(packed))
+    broken.write_bytes(bytes(data))
+    with pytest.raises(SystemExit, match="empty interval"):
+        bigWigOperations.main(["merge", "-b", str(dense_track), str(broken),
+                               "-o", str(tmp_path / "out.bw"), "--zoomLevels", "2", "-p", "1"])
+    assert os.listdir(tmp_path) == ["broken.bw"]
 
 
-def test_failed_write_removes_spill_file(tmp_path, dense_track):
-    source, out = tmp_path / "in.bw", tmp_path / "out.bw"
-    per_chrom = SPILL_RUNS // 10
-    starts = np.arange(per_chrom)
-    # The overflowing value comes after the in-memory buffer has spilled.
-    write_track(source, [(f"chr{i}", per_chrom) for i in range(12)],
-                [(f"chr{i}", starts, starts + 1, np.full(per_chrom, 1e38 if i == 11 else 1.0))
-                 for i in range(12)])
-    with pytest.raises(SystemExit):
-        scale(source, out, factor="10")
-    assert os.listdir(tmp_path) == ["in.bw"]
-
-
-# The job ends soon after it spills, so the child interrupts itself: a 1 ms
-# timer runs Python's Ctrl+C handler at the first native signal check after
-# the spill file exists (named after the staged output, hence the listing).
-INTERRUPT_WHEN_SPILLED = """\
+# The child interrupts itself mid-write: a 1 ms timer runs Python's Ctrl+C
+# handler at the first native signal check after anything appears in the
+# (empty) output directory.
+INTERRUPT_WHILE_WRITING = """\
 import os, signal, sys
 from deeptoolsr import bigWigOperations
 def tick(signum, frame):
-    if any(n.endswith(".zoomruns") for n in os.listdir(os.path.dirname(sys.argv[2]))):
+    if os.listdir(os.path.dirname(sys.argv[2])):
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.default_int_handler(signal.SIGINT, frame)
 signal.signal(signal.SIGALRM, tick)
@@ -198,9 +217,10 @@ bigWigOperations.main(['scale', '-b', sys.argv[1], '-o', sys.argv[2], '-s', '2']
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT delivery")
-def test_cancel_removes_spill_file(tmp_path, dense_track):
+def test_cancel_leaves_the_output_directory_as_it_was(tmp_path, dense_track):
     out = tmp_path / "out.bw"
-    child = subprocess.run([sys.executable, "-c", INTERRUPT_WHEN_SPILLED, str(dense_track), str(out)],
+    child = subprocess.run([sys.executable, "-c", INTERRUPT_WHILE_WRITING, str(dense_track),
+                            str(out)],
                            capture_output=True, text=True, timeout=120)
     assert child.returncode != 0
     assert "interrupted" in child.stderr

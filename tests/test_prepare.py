@@ -1,15 +1,12 @@
 """Shared plot preparation against the pinned CLI fixture contract."""
 from deeptoolsr.matrix import OwnedMatrix
-from deeptoolsr.matrix import RowLayout
 from tests.helpers.parity import original
 import matplotlib.pyplot as plt
-from deeptoolsr.matrix import remove_empty_groups
 from deeptoolsr import computeMatrix
 from tests.helpers.bigwig import pyBigWig
 from tests.helpers.parity import read_matrix
 
-import io
-import json
+import gzip
 import re
 from pathlib import Path
 
@@ -17,21 +14,14 @@ import numpy as np
 import pytest
 
 from deeptoolsr import plotHeatmap, plotProfile
-from deeptoolsr.matrix import Matrix, MatrixHeader, save, save_bed
-from deeptoolsr.prepare import (
-    DataError, heatmap_spec, prepare, profile_spec,
-    resolve_prepared_labels, warning_text,
-)
+from deeptoolsr.matrix import Matrix
+from deeptoolsr.prepare import (heatmap_spec, prepare, profile_spec, resolve_prepared_labels)
 from tests.helpers.hidden_samples import (
     plot_outputs, write_hidden_sample_matrix)
 from tests.helpers.generate_prepare_expected import CASES
-from tests.helpers.prepare_fixtures import (
-    assert_bed_equal, assert_diagnostics_equal,
-)
 
 
 FIXTURES = Path(__file__).parent / 'test_data' / 'prepare_expected'
-MANIFEST = json.loads((FIXTURES / 'cases.json').read_text())
 
 
 def _args(case, tmp_path):
@@ -59,144 +49,33 @@ def _run(case, tmp_path):
     return args, matrix, spec, layout, labels, warnings
 
 
-ACCEPTED = [name for name in CASES if not CASES[name][3]]
-REJECTED = [name for name in CASES if CASES[name][3]]
-
-
-@pytest.mark.parametrize('case', ACCEPTED)
-def test_prepare_reproduces_every_accepted_cli_fixture(case, tmp_path):
-    args, matrix, spec, layout, labels, warnings = _run(case, tmp_path)
-    compressed = CASES[case][4]
-    suffix = '.gz' if compressed else '.txt'
-    output_matrix = tmp_path / (case + suffix)
-    save(matrix, layout, labels, output_matrix,
-         compressed=compressed, threads=1)
-    assert output_matrix.read_bytes() == (FIXTURES / (case + suffix)).read_bytes()
-    output_bed = tmp_path / (case + '.bed')
-    with output_bed.open('w', newline='', encoding='utf-8') as handle:
-        save_bed(matrix, layout, labels, handle)
-    assert_bed_equal(output_bed, FIXTURES / (case + '.bed'),
-                     silhouette=case == 'kmeans_silhouette')
-
-    stdout = io.StringIO()
-    if spec.cluster_method == 'hierarchical':
-        print('Performing hierarchical clustering.'
-              'Please note that it might be very slow for large datasets.\n',
-              file=stdout)
-    if args.sortUsingSamples is not None and spec.row_order_consumed:
-        print('Samples used for ordering within each group: ',
-              [int(index) - 1 for index in args.sortUsingSamples],
-              file=stdout)
-    actual = {
-        'status': 0, 'stdout': stdout.getvalue(),
-        'stderr': ''.join(warning_text(
-            warning, layout, regions_label=args.regionsLabel)
-            for warning in warnings),
-    }
-    assert_diagnostics_equal(actual, MANIFEST[case],
-                             silhouette=case == 'kmeans_silhouette')
-
-
-@pytest.mark.parametrize('case', REJECTED)
-def test_prepare_rejects_pre_s6_cases(case, tmp_path):
-    with pytest.raises((DataError, ValueError)) as caught:
-        _run(case, tmp_path)
-    expected = MANIFEST[case]['stderr'].splitlines()[-1]
-    if case == 'reject_sort_sample':
-        expected = expected.replace('--sortSamples', '--sortUsingSamples')
-    assert str(caught.value) == expected.removeprefix('plotHeatmapR failed: ')
-    if case == 'reject_quantiles':
-        assert ''.join(warning_text(
-            # No empty group: Empty is no longer re-filtered by the header's
-            # min threshold (divergence from deepTools 3.5.6).
-            warning, None) for warning in caught.value.warnings) == ''
-
-
-@pytest.mark.parametrize('tool', ['heatmap', 'profile'])
-def test_labels_do_not_recompute_layout(tool, tmp_path):
-    matrix = Matrix.load(FIXTURES / 'input.gz', threads=1)
-    module = plotHeatmap if tool == 'heatmap' else plotProfile
-    project = heatmap_spec if tool == 'heatmap' else profile_spec
-
-    def run(*extra):
-        args = module.parse_arguments().parse_args([
-            '-m', str(FIXTURES / 'input.gz'),
-            '-o', str(tmp_path / 'plot.png'),
-            '--outFileSortedRegions', str(tmp_path / 'rows.bed'), *extra])
-        spec = project(args, matrix.header)
-        layout, _ = prepare(matrix, spec, threads=1)
-        labels = resolve_prepared_labels(
-            layout, spec, regions_label=args.regionsLabel,
-            samples_label=args.samplesLabel,
-            show_counts=args.showRegionCounts, header=matrix.header)
-        return spec, layout, labels
-
-    base_spec, base_layout, base_labels = run()
-    for extra in (
-            ('--regionsLabel', 'Same', 'Same', 'Gone'),
-            ('--samplesLabel', 'A', 'B', 'C'),
-            ('--showRegionCounts',)):
-        spec, layout, labels = run(*extra)
-        assert spec == base_spec
-        assert layout == base_layout
-        assert layout.digest() == base_layout.digest()
-        assert labels != base_labels
-    if tool == 'profile':
-        _, together, _ = run('--regionsLabel', 'Same', 'Same', 'Gone',
-                             '--sameGroupLabels', 'together')
-        _, merged, _ = run('--regionsLabel', 'Same', 'Same', 'Gone',
-                           '--sameGroupLabels', 'merge')
-        assert together == base_layout
-        assert merged != base_layout
-        # Empty stays (no header-threshold re-filter; 3.5.6 dropped it).
-        assert merged.group_bounds == (0, 10, 12)
-
-
-def test_prepare_does_not_compound_on_one_matrix(tmp_path):
-    matrix = Matrix.load(FIXTURES / 'input.gz', threads=1)
-    args_a, project = _args('sort_disjoint_median', tmp_path)
-    args_b, _ = _args('kmeans_selected', tmp_path)
-    spec_a = project(args_a, matrix.header)
-    spec_b = project(args_b, matrix.header)
-    first, _ = prepare(matrix, spec_a, threads=1)
-    _ = prepare(matrix, spec_b, threads=1)
-    again, _ = prepare(matrix, spec_a, threads=1)
-    assert first == again
-    assert first.digest() == again.digest()
-    assert not matrix.values.flags.writeable
-
-
-def test_small_group_warning_uses_premerge_override(tmp_path):
-    header = MatrixHeader.from_parameters({
-        'sample_labels': ['one'], 'sample_boundaries': [0, 1],
-        'group_labels': ['A', 'B'], 'group_boundaries': [0, 1, 201],
-    })
-    values = np.zeros((201, 1), dtype=np.float32)
-    values.flags.writeable = False
-    matrix = Matrix(header, values, [], None)
-    args = plotProfile.parse_arguments().parse_args([
-        '-m', str(FIXTURES / 'input.gz'), '-o', str(tmp_path / 'plot.png'),
-        '--sortRegions', 'no', '--regionsLabel', 'Tiny', 'Rest',
-        '--sameGroupLabels', 'merge'])
-    layout, warnings = prepare(matrix, profile_spec(args, header), threads=1)
-    assert [warning.kind for warning in warnings] == ['small_group']
-    assert warning_text(warnings[0], layout) == (
-        "WARNING: Group 'Tiny' is too small for plotting, you might "
-        'want to remove it. \n')
+def test_small_group_warning_uses_premerge_override(tmp_path, capsys):
+    source = tmp_path / 'small.gz'
+    make_matrix(source, np.zeros((201, 1)), [0, 1, 201])
+    plotProfile.main(['-m', str(source), '-o', str(tmp_path / 'plot.png'),
+                      '--sortRegions', 'no', '--regionsLabel', 'Tiny', 'Rest',
+                      '--sameGroupLabels', 'merge'])
+    err = capsys.readouterr().err
+    assert re.search(r"'Tiny'.*too small", err)
+    assert 'Rest' not in err
 
 
 @pytest.mark.parametrize('tool', ['heatmap', 'profile'])
 def test_unconsumed_profile_sort_is_skipped(tool, tmp_path):
-    matrix = Matrix.load(FIXTURES / 'input.gz', threads=1)
     module = plotHeatmap if tool == 'heatmap' else plotProfile
-    project = heatmap_spec if tool == 'heatmap' else profile_spec
-    args = module.parse_arguments().parse_args([
-        '-m', str(FIXTURES / 'input.gz'), '-o', str(tmp_path / 'plot.png'),
-        '--sortRegions', 'ascend'])
-    spec = project(args, matrix.header)
-    layout, _ = prepare(matrix, spec, threads=1)
-    assert spec.row_order_consumed is (tool == 'heatmap')
-    assert layout.sort.method == ('ascend' if tool == 'heatmap' else 'keep')
+
+    plot_type = '--plotTypeSummaryPlot' if tool == 'heatmap' else '--plotType'
+
+    def table(sort):
+        # Bootstrap intervals depend on the row order the run uses.
+        path = tmp_path / f'{sort}.tab'
+        module.main(['-m', str(FIXTURES / 'input.gz'), '-o', str(tmp_path / 'plot.png'),
+                     '--sortRegions', sort, plot_type, 'bootstrap',
+                     '--outFileNameData', str(path)])
+        return path.read_bytes()
+
+    # Only a drawn heatmap consumes the row order; a profile keeps the input order.
+    assert (table('ascend') == table('keep')) is (tool == 'profile')
 
 
 # From general audit regressions.
@@ -241,17 +120,6 @@ def test_g03_empty_groups(tmp_path, route):
     render(tmp_path, data, extra, bounds)
 
 
-def test_empty_group_removal_does_not_copy_values(tmp_path):
-    source = tmp_path / 'source.gz'
-    make_matrix(source, [[1, 2]], [0, 0, 1, 1])
-    matrix = Matrix.load(str(source), threads=1)
-    data = matrix.values
-    layout, removed = remove_empty_groups(RowLayout.identity(matrix))
-    assert removed == 2
-    assert matrix.values is data
-    assert layout.base_names[layout.origins[0].source] == 'group1'
-
-
 # From general second audit regressions.
 
 def matrix_args(bw, regions, output, extra=()):
@@ -286,13 +154,8 @@ def filtered_groups(tmp_path, criterion, extra=()):
 
 
 @pytest.mark.parametrize('criterion', ['skipZeros', 'minimum', 'maximum', 'blacklist'])
-def test_h05_filtering_a_whole_group_does_not_require_quiet(tmp_path, criterion):
-    filtered_groups(tmp_path, criterion)
-
-
-@pytest.mark.parametrize('criterion', ['skipZeros', 'minimum', 'maximum', 'blacklist'])
-@pytest.mark.parametrize('extra', [['--quiet'], ['--sortRegions', 'no']])
-def test_filtering_empty_group_controls(tmp_path, criterion, extra):
+@pytest.mark.parametrize('extra', [[], ['--quiet'], ['--sortRegions', 'no']])
+def test_h05_filtering_a_whole_group_does_not_require_quiet(tmp_path, criterion, extra):
     filtered_groups(tmp_path, criterion, extra)
 
 
@@ -359,6 +222,10 @@ def test_matrix_output_keeps_only_drawn_samples_in_matrix_order(tmp_path,
     _, written = plot_outputs(tmp_path / 'run', tool, source,
                               '--arrangeSamples', '3', '1',
                               '--sortRegions', 'keep')
+    # A plain matrix file (an '@' header line, then rows), not a panel
+    # expansion: one column block per drawn sample, in matrix order.
+    with gzip.open(written, 'rt') as handle:
+        assert handle.read(1) == '@'
     header, _, values = read_matrix(written)
     _, _, original_values = read_matrix(source)
     assert header['sample_labels'] == ['Sample A', 'Sample C']

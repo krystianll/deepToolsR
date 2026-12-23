@@ -15,7 +15,7 @@ from deeptoolsr.plotting.ticks import (
 from .geometry import (PROFILE_LINE_WIDTH_POINTS,
                        SAMPLE_LABEL_TO_PANEL_GAP_POINTS)
 from deeptoolsr.stats import (
-    ProfileStatistics, calculate_profile_batch, calculate_profile_statistics)
+    SeriesStatistics, calculate_profile_batch, calculate_profile_statistics)
 
 
 def position_sample_title(axis, gap_points=SAMPLE_LABEL_TO_PANEL_GAP_POINTS):
@@ -48,7 +48,7 @@ class ProfileSeriesSpec:
 class PreparedProfileSeries:
     label: str
     color: Any
-    statistics: ProfileStatistics
+    statistics: SeriesStatistics
     fill_to_zero: bool = False
     interval_alpha: float = 0.5
 

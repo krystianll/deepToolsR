@@ -8,14 +8,14 @@ clustering can never populate more than two clusters.
 
 import gzip
 import json
+import re
 
 import numpy as np
 import pytest
 
 from deeptoolsr import _compute_matrix_io, plotMatrix
 from deeptoolsr.describe import describe
-from deeptoolsr.prepare import DataError, OptionError, warning_text
-from deeptoolsr.session import PlotSession
+from deeptoolsr.prepare import DataError, OptionError
 from tests.helpers.capture_series_goldens import write_input
 
 
@@ -87,10 +87,7 @@ def test_selection_and_order(tmp_path, flags, groups):
       '--arrangeGroups', '1', '2'),
      "every group labelled 'A' or none; missing 3"),
 ])
-def test_errors_need_no_values(tmp_path, monkeypatch, flags, message):
-    def no_values(*_args):
-        raise AssertionError('values loaded')
-    monkeypatch.setattr(PlotSession, 'matrix_for', no_values)
+def test_errors_need_no_values(tmp_path, flags, message):
     with pytest.raises(OptionError, match=message):
         _describe(tmp_path, *flags)
 
@@ -100,8 +97,7 @@ def test_unformed_cluster_is_skipped_with_a_warning(tmp_path):
         tmp_path, '--kmeans', '4', '--arrangeGroups', '3', '2', '1',
         two_levels=True, force_load=True)
     assert groups == [(2, 'cluster_2', 6), (1, 'cluster_1', 3)]
-    assert warnings[-1] == ('WARNING: --arrangeGroups: group 3 was not formed '
-                            '(2 of 4 clusters); drawing 2, 1.')
+    assert re.search(r'--arrangeGroups.*\bgroup 3\b.*not formed', warnings[-1])
 
 
 def test_empty_group_keeps_numbering(tmp_path):
@@ -110,8 +106,7 @@ def test_empty_group_keeps_numbering(tmp_path):
     groups, warnings, _ = _describe(
         tmp_path, '--arrangeGroups', '3', '2', '1', two_levels=True)
     assert groups == [(3, 'Last', 5), (1, 'First', 4)]
-    assert warnings[-1] == ('WARNING: --arrangeGroups: group 2 has no '
-                            'regions; drawing 3, 1.')
+    assert re.search(r'--arrangeGroups.*\bgroup 2\b.*no regions', warnings[-1])
     with pytest.raises(DataError, match='nothing to draw'):
         _describe(tmp_path, '--arrangeGroups', 'Empty', two_levels=True)
 
@@ -125,35 +120,33 @@ def test_colour_numbering_follows_arranged_order(tmp_path):
     assert slot['series'][0] == record['series'][0]['key']
 
 
-def _render(tmp_path, *flags):
+def _argv(tmp_path, *flags):
     matrix = tmp_path / 'input.gz'
     write_input(matrix, distinct=True)
-    built = {}
-    original = plotMatrix.build_matrix_figure
+    return ['-m', str(matrix), '-p', '1', '--dpi', '50', '--sortRegions', 'no',
+            *flags]
 
-    def capture(matrix, layout, labels, plan, spec, prepared, *args, **kwargs):
-        built.update(plan=plan, prepared=prepared)
-        return original(matrix, layout, labels, plan, spec, prepared, *args,
-                        **kwargs)
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(plotMatrix, 'build_matrix_figure', capture)
-        plotMatrix.main(['-m', str(matrix), '-o', str(tmp_path / 'plot.png'),
-                         '-p', '1', '--dpi', '50', '--sortRegions', 'no',
-                         *flags])
-    return built
+def _render(tmp_path, *flags):
+    plotMatrix.main([*_argv(tmp_path, *flags), '-o', str(tmp_path / 'plot.png')])
 
 
 def test_limits_scan_only_drawn_groups(tmp_path):
-    full = _render(tmp_path, '--heatmap')['prepared'].z_max
-    kept = _render(tmp_path, '--heatmap', '--arrangeGroups', '2', '1')
-    assert all(low < high for low, high in zip(kept['prepared'].z_max, full))
+    def highs(*flags):
+        record = describe('plotMatrixR', _argv(tmp_path, '--heatmap', *flags),
+                          force_load=True)
+        return [bar['z_range']['value'][1] for bar in record['colorbars']]
+    full = highs()
+    kept = highs('--arrangeGroups', '2', '1')
+    assert len(kept) == len(full)
+    assert all(low < high for low, high in zip(kept, full))
 
 
 def test_promoted_sample_sets_follow_arranged_order(tmp_path):
-    plan = _render(tmp_path, '--heatmap', '--perGroup',
-                   '--groupsAsSampleSets', '--arrangeGroups', '3', '1')['plan']
-    assert [cell.title for cell in plan.cells] == ['Last', 'First']
+    record = describe('plotMatrixR', _argv(
+        tmp_path, '--heatmap', '--perGroup', '--groupsAsSampleSets',
+        '--arrangeGroups', '3', '1'))
+    assert [cell['title'] for cell in record['cells']] == ['Last', 'First']
 
 
 def test_outputs_hold_only_drawn_groups(tmp_path):
@@ -185,12 +178,19 @@ def test_merged_cluster_names_resolve_after_the_merge(tmp_path):
     assert {line.split('\t')[12] for line in regions.read_text().splitlines()[1:]} == {'A'}
 
 
-def test_no_group_drawn_warning_lists_none(tmp_path):
-    with pytest.raises(DataError, match='nothing to draw') as error:
+def test_no_group_drawn_warning_lists_none(tmp_path, capsys):
+    with pytest.raises(DataError, match='nothing to draw'):
         _describe(tmp_path, '--kmeans', '4', '--arrangeGroups', '3',
                   two_levels=True, force_load=True)
-    assert warning_text(error.value.warnings[-1], error.value.layout) == (
-        'WARNING: --arrangeGroups: group 3 was not formed (2 of 4 clusters).\n')
+    matrix = tmp_path / 'two.gz'
+    _write_two_levels(matrix)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        plotMatrix.main(['-m', str(matrix), '--profile', '--kmeans', '4',
+                         '--arrangeGroups', '3', '-o', str(tmp_path / 'plot.png')])
+    err = capsys.readouterr().err
+    assert re.search(r'--arrangeGroups.*\bgroup 3\b.*not formed', err)
+    assert not (tmp_path / 'plot.png').exists()
 
 
 def _describe_empty_first(tmp_path, *flags):

@@ -1077,9 +1077,35 @@ def _row_label_band(spec, candidate_sets, spans, scale):
                               for candidates in candidate_sets))
 
 
+def _y_label_extent(spec, widths, run):
+    """The height of the panels a Y run labels, without the row gaps.
+
+    A row's height also holds the heatmap stack under its profiles; the
+    label sits beside the profiles only, so the last row's stack is left out.
+    """
+    first, last = _span_extent(spec, run, 'row')
+    extent = sum(_row_height(spec, widths, row)
+                 for row in range(first, last + 1))
+    stack = _stack_for_row(widths, last)
+    if stack is not None and _profiles_on_stacks(spec, last):
+        extent -= _row_height(spec, widths, last) - stack.summary_height
+    return extent
+
+
+def _fitting_y_candidates(candidates, limit):
+    """The Y-label candidates no taller than the panels they label
+    (``limit``); the shortest when none fits."""
+    fitting = tuple(candidate for candidate in candidates
+                    if candidate.height <= limit)
+    return fitting or (min(candidates, key=lambda c: c.height),)
+
+
 def _y_band(spec, widths, indices, scale):
+    candidate_sets = tuple(_fitting_y_candidates(
+        spec.runs[index].candidates,
+        _y_label_extent(spec, widths, spec.runs[index])) for index in indices)
     return SharedGapBandSpec(
-        candidate_sets=tuple(spec.runs[index].candidates for index in indices),
+        candidate_sets=candidate_sets,
         spans=tuple(_span_extent(spec, spec.runs[index], 'row')
                     for index in indices),
         primary_dimension='height',
@@ -1088,8 +1114,8 @@ def _y_band(spec, widths, indices, scale):
         orphan_weight=spec.label_layout.axis_label_orphan_weight,
         secondary_costs=tuple(tuple(
             (_run_gap(spec.runs[index], widths.label_gap) + candidate.width)
-            / scale for candidate in spec.runs[index].candidates)
-            for index in indices))
+            / scale for candidate in candidates)
+            for index, candidates in zip(indices, candidate_sets)))
 
 
 def _width_affecting_vertical(spec):
@@ -2414,7 +2440,11 @@ def _stack_y_selection(spec, stack_height, block_gap, row, overhang=0.0):
     if not spec.label_layout.auto_axis_label_layout:
         return y, summary_gap, private, summary_height
     scale = max(spec.columns * cells[0].width, 1.0)
-    indexed = tuple((index, cell.labels.y_candidates)
+    # Without profiles nothing contains the label outside the stack, so it
+    # must fit the stack; beside profiles it may grow into the summary gap.
+    indexed = tuple((index, cell.labels.y_candidates if has_profile else
+                     _fitting_y_candidates(cell.labels.y_candidates,
+                                           stack_height))
                     for index, cell in enumerate(cells)
                     if cell.labels.y_candidates and
                     cell.labels.y_candidates[0].width)

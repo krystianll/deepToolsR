@@ -12,10 +12,17 @@
 // libBigWig 0.4.8 field for field, except that every record's sum and sum of
 // squares is written: libBigWig leaves them 0 in the last record of each block
 // and of each level, so zoom-level means read low there.
+//
+// The data blocks reach a BlockCompressor (bwSetBlockSink) that compresses a
+// batch of them on its own threads while the caller fills the next batch, then
+// writes them in order: the bytes do not depend on the thread count.
 
 #include <cmath>
 #include <cstdint>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
+#include <thread>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -42,13 +49,172 @@ struct TempFile {
     ~TempFile() { if (!path.empty()) std::remove(path.c_str()); }
 };
 
+// Compresses libBigWig's data blocks (zlib format, libdeflate) on `helpers`
+// threads of its own, a batch at a time, and writes them in order. Pool
+// workers cannot fan out into the pool, and the bigWig writer often runs on
+// one, so the compressor keeps separate threads; with none it compresses inline.
+class BlockCompressor {
+public:
+    BlockCompressor(int level, std::size_t helpers) : level_(level) {
+        try {
+            for (std::size_t i = 0; i < helpers; ++i)
+                threads_.emplace_back([this] { help(); });
+        } catch (...) {
+            stop();
+            throw;
+        }
+    }
+    ~BlockCompressor() { stop(); }
+    BlockCompressor(const BlockCompressor &) = delete;
+    BlockCompressor &operator=(const BlockCompressor &) = delete;
+
+    // libBigWig's bwBlockSink_t.
+    static int take(void *ctx, const uint8_t *data, uint32_t size, uint32_t tid, uint32_t start,
+                    uint32_t end) {
+        auto *self = static_cast<BlockCompressor *>(ctx);
+        try {
+            if (!data) {
+                self->write_batch();
+                self->submit();
+                self->write_batch();
+                return 0;
+            }
+            Block &block = self->filling_.size() > self->used_ ? self->filling_[self->used_]
+                                                                 : self->filling_.emplace_back();
+            ++self->used_;
+            block.tid = tid; block.start = start; block.end = end;
+            block.raw.assign(data, data + size);
+            if (self->used_ == kBatch) {
+                self->write_batch();
+                self->submit();
+            }
+            return 0;
+        } catch (...) {
+            if (!self->error_) self->error_ = std::current_exception();
+            return 1;
+        }
+    }
+    void attach(bigWigFile_t *fp) {
+        fp_ = fp;
+        bwSetBlockSink(fp, &BlockCompressor::take, this);
+    }
+    void rethrow() const { if (error_) std::rethrow_exception(error_); }
+
+private:
+    struct Block {
+        uint32_t tid = 0, start = 0, end = 0;
+        std::vector<uint8_t> raw, packed;
+    };
+    static constexpr std::size_t kBatch = 64;  // blocks of at most 32 KB
+
+    using Compressor = std::unique_ptr<libdeflate_compressor, void (*)(libdeflate_compressor *)>;
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        ready_.notify_all();
+        for (auto &thread : threads_) thread.join();
+        threads_.clear();
+    }
+    Compressor make_compressor() const {
+        Compressor compressor(libdeflate_alloc_compressor(level_), libdeflate_free_compressor);
+        if (!compressor) throw std::runtime_error("libdeflate_alloc_compressor failed");
+        return compressor;
+    }
+    // Hand the filled blocks to the helpers (or compress them here).
+    void submit() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::swap(filling_, batch_);
+            batch_size_ = used_;
+            next_ = done_ = 0;
+            ++generation_;
+        }
+        used_ = 0;
+        if (threads_.empty()) {
+            if (!inline_) inline_ = make_compressor();
+            for (std::size_t i = 0; i < batch_size_; ++i) compress(batch_[i], inline_.get());
+            done_ = batch_size_;
+            return;
+        }
+        ready_.notify_all();
+    }
+    // Wait for the submitted batch and write it.
+    void write_batch() {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            finished_.wait(lock, [&] { return done_ == batch_size_; });
+            if (failure_) std::rethrow_exception(failure_);
+        }
+        for (std::size_t i = 0; i < batch_size_; ++i) {
+            const Block &block = batch_[i];
+            errno = 0;
+            if (bwWriteBlock(fp_, block.tid, block.start, block.end, block.packed.data(),
+                             static_cast<uint32_t>(block.packed.size())))
+                throw std::runtime_error("could not write a bigWig data block");
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        batch_size_ = done_ = 0;
+    }
+    static void compress(Block &block, libdeflate_compressor *compressor) {
+        block.packed.resize(libdeflate_zlib_compress_bound(compressor, block.raw.size()));
+        const std::size_t n = libdeflate_zlib_compress(compressor, block.raw.data(),
+                                                       block.raw.size(), block.packed.data(),
+                                                       block.packed.size());
+        if (!n) throw std::runtime_error("bigWig block compression failed");
+        block.packed.resize(n);
+    }
+    void help() {
+        Compressor compressor(nullptr, libdeflate_free_compressor);
+        std::size_t seen = 0;
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            ready_.wait(lock, [&] { return stop_ || generation_ != seen; });
+            if (stop_) return;
+            seen = generation_;
+            while (next_ < batch_size_) {
+                Block &block = batch_[next_++];
+                lock.unlock();
+                std::exception_ptr failure;
+                try {
+                    if (!compressor) compressor = make_compressor();
+                    compress(block, compressor.get());
+                } catch (...) {
+                    failure = std::current_exception();
+                }
+                lock.lock();
+                if (failure && !failure_) failure_ = failure;
+                if (++done_ == batch_size_) finished_.notify_all();
+            }
+        }
+    }
+
+    const int level_;
+    bigWigFile_t *fp_ = nullptr;
+    std::vector<Block> filling_, batch_;
+    std::size_t used_ = 0, batch_size_ = 0;
+    Compressor inline_{nullptr, libdeflate_free_compressor};
+    std::exception_ptr error_;
+    std::mutex mutex_;
+    std::condition_variable ready_, finished_;
+    std::size_t next_ = 0, done_ = 0, generation_ = 0;
+    bool stop_ = false;
+    std::exception_ptr failure_;
+    std::vector<WorkerThread> threads_;
+};
+
 class BigWigOutput {
 public:
     BigWigOutput(const std::string &path, const std::vector<const char *> &names,
                  const std::vector<uint32_t> &lengths, int max_zooms,
                  int compression_level, int threads)
         : path_(path), spill_path_(path + ".zoomruns"), compression_level_(compression_level),
-          threads_(threads) {
+          threads_(threads),
+          blocks_(std::make_unique<BlockCompressor>(
+              compression_level < 0 ? 6 : (compression_level > 12 ? 12 : compression_level),
+              thread_count(threads, std::thread::hardware_concurrency()) - 1)) {
         // libBigWig cannot write an empty chromosome list (it divides by its size).
         if (names.empty())
             throw std::runtime_error("cannot write a bigWig: the input has no chromosomes");
@@ -56,7 +222,7 @@ public:
         fp_.reset(bwOpen(path.c_str(), nullptr, "w"));
         if (!fp_) throw std::runtime_error("could not open bigWig: " + dtp::display_path(path));
         bool ok = bwCreateHdr(fp_.get(), max_zooms) == 0;
-        if (ok) fp_->writeBuffer->compressLevel = compression_level;
+        if (ok) blocks_->attach(fp_.get());
         if (ok) {
             chromList_t *cl = bwCreateChromList(names.data(), lengths.data(),
                                                 static_cast<int64_t>(names.size()));
@@ -68,7 +234,12 @@ public:
     BigWigOutput(BigWigOutput &&) = default;
     BigWigOutput &operator=(BigWigOutput &&) = default;
     // Abandoned without close(): no zoom levels, the caller discards the file.
-    ~BigWigOutput() { if (fp_) fp_->hdr->nLevels = 0; }
+    ~BigWigOutput() {
+        if (fp_) {
+            fp_->hdr->nLevels = 0;
+            bwSetBlockSink(fp_.get(), nullptr, nullptr);
+        }
+    }
 
     // Intervals of chromosome `tid`, in genomic order across calls.
     void add(uint32_t tid, const uint32_t *start, const uint32_t *end,
@@ -84,8 +255,10 @@ public:
         chrom_.assign(n, fp_->cl->chrom[tid]);
         errno = 0;
         if (bwAddIntervals(fp_.get(), chrom_.data(), start, end, value,
-                           static_cast<uint32_t>(n)) != 0)
+                           static_cast<uint32_t>(n)) != 0) {
+            blocks_->rethrow();
             throw write_error("failed writing bigWig", path_);
+        }
         if (!fp_->hdr->nLevels) return;
         if (tid < last_tid_ || (tid == last_tid_ && start[0] < last_end_))
             throw std::logic_error("bigWig intervals must be added in genomic order");
@@ -106,6 +279,7 @@ public:
         const bool failed = bwCloseChecked(fp_.release()) != 0;
         levels_.clear();
         if (error_) std::rethrow_exception(error_);
+        blocks_->rethrow();
         return failed;
     }
 
@@ -252,13 +426,14 @@ private:
     }
 
     // Declared so that destruction closes the bigWig, then the spill stream,
-    // then removes the spill file.
+    // then removes the spill file, then stops the compressor's threads.
     std::string path_, spill_path_;
+    int compression_level_;
+    int threads_;
+    std::unique_ptr<BlockCompressor> blocks_;
     TempFile spill_;
     FilePtr out_;
     BigWigPtr fp_;
-    int compression_level_;
-    int threads_;
     std::vector<const char *> chrom_;
     std::vector<Run> runs_;
     uint32_t last_tid_ = 0, last_end_ = 0;

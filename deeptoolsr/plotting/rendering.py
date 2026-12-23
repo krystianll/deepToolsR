@@ -1,6 +1,8 @@
 """Small helpers for renderer-dependent layout and figure output."""
 
+import io
 import os
+import re
 
 import matplotlib
 
@@ -37,15 +39,112 @@ def resolve_figure_format(destination, image_format=None):
     return 'png'
 
 
-def save_figure_atomic(figure, destination, *, dpi=None, image_format=None):
-    """Save *figure* atomically without losing final-path format inference."""
+def save_figure_atomic(figure, destination, *, dpi=None, image_format=None,
+                       pptx=None):
+    """Save *figure* atomically without losing final-path format inference.
+
+    ``pptx`` (a ``PptxOptions``; None: svgslide's defaults) sets the merge
+    and precision of a ``.pptx`` output and is ignored by every other format.
+    """
     resolved_format = resolve_figure_format(destination, image_format)
     metadata = {'pdf': {'CreationDate': None},
                 'svg': {'Date': None}}.get(resolved_format)
     with atomic_output_path(destination, suffix='.plot.tmp') as temporary:
         with matplotlib.rc_context({'svg.hashsalt': 'deeptoolsr'}):
-            figure.savefig(temporary, dpi=dpi, format=resolved_format,
-                           metadata=metadata)
+            if resolved_format == 'pptx':
+                _save_pptx(figure, temporary, dpi, pptx)
+            else:
+                figure.savefig(temporary, dpi=dpi, format=resolved_format,
+                               metadata=metadata)
+
+
+def require_svgslide():
+    """Return the svgslide module, or fail naming the package to install."""
+    try:
+        import svgslide
+    except ImportError:
+        raise ImportError('PowerPoint (.pptx) output needs the svgslide '
+                          'package: pip install svgslide') from None
+    return svgslide
+
+
+def _save_pptx(figure, path, dpi, options):
+    """Convert the figure's SVG (text kept as text) into an editable .pptx.
+
+    Matplotlib's default sans-serif resolves to DejaVu Sans, which PowerPoint
+    lacks: it becomes Arial unless the configured family names it.
+    """
+    svgslide = require_svgslide()
+    buffer = io.BytesIO()
+    with _exact_images(figure) as boxes:
+        figure.savefig(buffer, dpi=dpi, format='svg',
+                       metadata={'Date': None})
+    fonts = ({} if 'DejaVu Sans' in matplotlib.rcParams['font.family']
+             else {'DejaVu Sans': 'Arial'})
+    settings = {} if options is None else {
+        'merge': options.merge, 'merge_scope': options.merge_scope,
+        'precision': options.precision}
+    svgslide.convert(_place_images(buffer.getvalue().decode('utf-8'), boxes),
+                     path, fonts=fonts, **settings)
+
+
+class _exact_images:
+    """Draw each visible ``AxesImage`` unrasterised under a unique SVG id.
+
+    A rasterised image is snapped to the save-dpi pixel grid (and its size
+    rounded up to whole pixels), so it misses its axes frame by up to a pixel.
+    Unrasterised, Matplotlib writes the image under its gid; ``__enter__``
+    returns ``{gid: (x, y, width, height)}``, the exact box of each image in
+    points from the figure's top left, for :func:`_place_images`.
+    """
+
+    def __init__(self, figure):
+        self.figure = figure
+        self.states = []
+
+    def __enter__(self):
+        figure = self.figure
+        height = figure.bbox.height
+        to_points = 72 / figure.dpi
+        boxes = {}
+        for axis in figure.axes:
+            for image in axis.images:
+                if not image.get_visible():
+                    continue
+                gid = 'deeptoolsr-image-{}'.format(len(boxes))
+                self.states.append(
+                    (image, image.get_rasterized(), image.get_gid()))
+                box = image.get_window_extent()
+                boxes[gid] = tuple(float(value) * to_points for value in (
+                    box.x0, height - box.y1, box.width, box.height))
+                image.set_rasterized(False)
+                image.set_gid(gid)
+        return boxes
+
+    def __exit__(self, *_exc):
+        for image, rasterized, gid in self.states:
+            image.set_rasterized(rasterized)
+            image.set_gid(gid)
+
+
+_IMAGE = re.compile(r'<image\b[^>]*\bid="(deeptoolsr-image-\d+)"[^>]*>')
+_BOX_ATTRIBUTES = re.compile(
+    r'\s(?:transform|x|y|width|height|preserveAspectRatio)="[^"]*"')
+
+
+def _place_images(svg, boxes):
+    """Stretch each tagged ``<image>`` over its exact box, keeping
+    Matplotlib's vertical flip of the stored pixels (SVG would otherwise
+    keep the pixels' aspect ratio inside the box)."""
+    def place(match):
+        x, y, width, height = boxes[match.group(1)]
+        element = _BOX_ATTRIBUTES.sub('', match.group(0))
+        return element.replace('<image', (
+            '<image transform="scale(1 -1) translate(0 -{h!r})" x="{x!r}" '
+            'y="{y!r}" width="{w!r}" height="{h!r}" '
+            'preserveAspectRatio="none"').format(
+                x=x, y=-y, w=width, h=height), 1)
+    return _IMAGE.sub(place, svg)
 
 
 def suspend_axes_images(figure):

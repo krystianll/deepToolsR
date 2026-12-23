@@ -13,112 +13,80 @@ import json
 import numpy as np
 import pytest
 
-from deeptoolsr import _compute_matrix_io, plotHeatmap, plotMatrix, plotProfile
-from deeptoolsr.plotting.ticks import getProfileTicks
+from deeptoolsr import _compute_matrix_io, plotHeatmap, plotProfile
+from tests.helpers.drawn_figure import drawn_figure
 
 
-def _parameters(reference, upstream=10, downstream=20, bin_size=1):
-    return {
-        'upstream': [upstream], 'downstream': [downstream], 'body': [0],
-        'bin size': [bin_size], 'unscaled 5 prime': [0],
-        'unscaled 3 prime': [0], 'ref point': [reference],
-    }
-
-
-@pytest.mark.parametrize('reference, bin_size, expected', [
-    ('TSS', 1, 10), ('TES', 1, 9), ('TSS', 10, 10), ('TES', 10, 9),
-])
-def test_tick_sits_on_the_reference_nucleotide_bin(reference, bin_size,
-                                                   expected):
-    ticks, labels = getProfileTicks(
-        _parameters(reference, 10 * bin_size, 20 * bin_size, bin_size),
-        'here', 'TSS', 'TES', 0)
-    assert ticks[labels.index('here')] == expected
-
-
-@pytest.mark.parametrize('reference', ['center', 'PAS', None])
-def test_centre_or_unknown_reference_keeps_the_edge(reference):
-    ticks, labels = getProfileTicks(_parameters(reference), 'here',
-                                    'TSS', 'TES', 0)
-    assert ticks == [0, 9.5, 29]
-
-
-def test_label_does_not_decide_the_side():
-    ticks, labels = getProfileTicks(_parameters('TES'), 'PAS', 'TSS', 'TES',
-                                    0)
-    assert ticks[labels.index('PAS')] == 9
-
-
-@pytest.mark.parametrize('reference, upstream, downstream', [
-    ('TSS', 10, 0), ('TES', 0, 20),
-])
-def test_missing_side_keeps_the_edge(reference, upstream, downstream):
-    ticks, labels = getProfileTicks(
-        _parameters(reference, upstream, downstream), 'here', 'TSS', 'TES', 0)
-    assert ticks[labels.index('here')] == max(upstream - 0.5, 0)
-
-
-@pytest.mark.parametrize('reference, upstream, downstream, expected', [
-    ('TSS', 1, 1, ([0, 1], ['-1 bp', 'here'])),
-    ('TES', 1, 1, ([0, 1], ['here', '1 bp'])),
-])
-def test_outer_tick_on_the_reference_bin_gives_way(reference, upstream,
-                                                   downstream, expected):
-    ticks, labels = getProfileTicks(
-        _parameters(reference, upstream, downstream), 'here', 'TSS', 'TES', 0)
-    assert (ticks, labels) == expected
-
-
-def test_each_sample_uses_its_own_reference_point():
-    parameters = _parameters('TSS')
-    parameters = {key: value * 2 for key, value in parameters.items()}
-    parameters['ref point'] = ['TSS', 'TES']
-    assert getProfileTicks(parameters, 'TSS', 'TSS', 'TES', 0)[0][1] == 10
-    assert getProfileTicks(parameters, 'TES', 'TSS', 'TES', 1)[0][1] == 9
-
-
-@pytest.fixture
-def tes_matrix(tmp_path):
-    path = tmp_path / 'matrix.gz'
+def _write(path, references, upstream=10, downstream=20, bin_size=1):
+    count, bins = len(references), (upstream + downstream) // bin_size
     header = {
-        'sample_labels': ['Sample A'], 'sample_boundaries': [0, 30],
+        'sample_labels': [f'Sample {index}' for index in range(count)],
+        'sample_boundaries': [index * bins for index in range(count + 1)],
         'group_labels': ['GENE1'], 'group_boundaries': [0, 4],
-        'bin size': [1], 'upstream': [10], 'body': [0], 'downstream': [20],
-        'unscaled 5 prime': [0], 'unscaled 3 prime': [0], 'ref point': ['TES'],
-        'min threshold': None, 'max threshold': None, 'sort regions': 'no',
-        'sort using': 'mean', 'proc number': 1}
+        'bin size': [bin_size] * count, 'upstream': [upstream] * count,
+        'body': [0] * count, 'downstream': [downstream] * count,
+        'unscaled 5 prime': [0] * count, 'unscaled 3 prime': [0] * count,
+        'ref point': list(references), 'min threshold': None,
+        'max threshold': None, 'sort regions': 'no', 'sort using': 'mean',
+        'proc number': 1}
     regions = [['chr1', [(i * 100, i * 100 + 50)], f'region{i}', i, '+', '0']
                for i in range(4)]
-    values = np.random.default_rng(3).random((4, 30)).astype(np.float32)
+    values = np.random.default_rng(3).random((4, count * bins)).astype(np.float32)
     _compute_matrix_io.write_matrix(
         str(path), json.dumps(header), regions, values, 1)
     return str(path)
 
 
-def test_profile_table_records_the_moved_tick(tes_matrix, tmp_path):
+# (reference points, upstream, downstream, bin size, label) -> each panel's
+# breakpoint bins and labels in the exported profile table.
+@pytest.mark.parametrize('references, upstream, downstream, bin_size, label, expected', [
+    pytest.param(['TSS'], 10, 20, 1, 'here', [([0, 10, 29], ['-10', 'here', '20'])],
+                 id='tss_on_first_downstream_bin'),
+    pytest.param(['TES'], 10, 20, 1, 'here', [([0, 9, 29], ['-10', 'here', '20'])],
+                 id='tes_on_last_upstream_bin'),
+    pytest.param(['TSS'], 100, 200, 10, 'here', [([0, 10, 29], ['-100', 'here', '200'])],
+                 id='tss_wide_bins'),
+    pytest.param(['TES'], 100, 200, 10, 'here', [([0, 9, 29], ['-100', 'here', '200'])],
+                 id='tes_wide_bins'),
+    pytest.param(['center'], 10, 20, 1, 'here', [([0, 9.5, 29], ['-10', 'here', '20'])],
+                 id='centre_keeps_the_edge'),
+    pytest.param(['PAS'], 10, 20, 1, 'here', [([0, 9.5, 29], ['-10', 'here', '20'])],
+                 id='unknown_reference_keeps_the_edge'),
+    pytest.param([None], 10, 20, 1, 'here', [([0, 9.5, 29], ['-10', None, '20'])],
+                 id='no_reference_keeps_the_edge'),
+    pytest.param(['TES'], 10, 20, 1, 'PAS', [([0, 9, 29], ['-10', 'PAS', '20'])],
+                 id='label_does_not_decide_the_side'),
+    pytest.param(['TSS'], 10, 0, 1, 'here', [([0, 9.5], ['-10', 'here'])],
+                 id='missing_downstream_keeps_the_edge'),
+    pytest.param(['TES'], 0, 20, 1, 'here', [([0, 19], ['here', '20'])],
+                 id='missing_upstream_keeps_the_edge'),
+    pytest.param(['TSS'], 1, 1, 1, 'here', [([0, 1], ['-1', 'here'])],
+                 id='tss_outer_tick_gives_way'),
+    pytest.param(['TES'], 1, 1, 1, 'here', [([0, 1], ['here', '1'])],
+                 id='tes_outer_tick_gives_way'),
+    pytest.param(['TSS', 'TES'], 10, 20, 1, 'here',
+                 [([0, 10, 29], ['-10', 'here', '20']), ([0, 9, 29], ['-10', 'here', '20'])],
+                 id='each_sample_uses_its_own_reference'),
+])
+def test_profile_table_records_the_reference_tick(
+        tmp_path, references, upstream, downstream, bin_size, label, expected):
+    matrix = _write(tmp_path / 'matrix.gz', references, upstream, downstream, bin_size)
     table = tmp_path / 'profile.tsv'
-    plotProfile.main(['-m', tes_matrix, '--refPointLabel', 'PAS',
+    plotProfile.main(['-m', matrix, '--refPointLabel', label,
                       '-o', str(tmp_path / 'plot.png'),
                       '--outFileNameData', str(table)])
     with open(table, newline='', encoding='utf-8') as handle:
-        row = next(csv.DictReader(handle, delimiter='\t'))
-    assert json.loads(row['breakpoint_labels'])[1] == 'PAS'
-    assert json.loads(row['breakpoint_bins']) == [0.0, 9.0, 29.0]
+        rows = list(csv.DictReader(handle, delimiter='\t'))
+    assert [(json.loads(row['breakpoint_bins']), json.loads(row['breakpoint_labels']))
+            for row in rows] == expected
 
 
-def test_heatmap_tick_matches_the_profile_tick(tes_matrix, tmp_path,
-                                               monkeypatch):
-    seen = {}
-    original = plotMatrix.build_matrix_figure
-
-    def capture(*args, **kwargs):
-        seen['figure'], solution = original(*args, **kwargs)
-        return seen['figure'], solution
-    monkeypatch.setattr(plotMatrix, 'build_matrix_figure', capture)
-    plotHeatmap.main(['-m', tes_matrix, '--sortRegions', 'no', '--dpi', '50',
-                      '-o', str(tmp_path / 'plot.png')])
-    axes = {axis.get_gid(): axis for axis in seen['figure'].axes
-            if axis.get_gid()}
+def test_heatmap_tick_matches_the_profile_tick(tmp_path, monkeypatch):
+    matrix = _write(tmp_path / 'matrix.gz', ['TES'])
+    figure = drawn_figure(monkeypatch, plotHeatmap.main, [
+        '-m', matrix, '--sortRegions', 'no', '--dpi', '50',
+        '-o', str(tmp_path / 'plot.png')])
+    axes = {axis.get_gid(): axis for axis in figure.axes if axis.get_gid()}
     profile = next(axis for gid, axis in axes.items()
                    if gid.endswith('/profile'))
     block = next(axis for gid, axis in axes.items() if '/block/' in gid)

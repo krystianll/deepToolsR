@@ -31,8 +31,24 @@ inline BigWigIntervals read_bigwig_intervals(bigWigFile_t *file,
                                             const char *chrom,
                                             uint32_t start, uint32_t end) {
     bwOverlappingIntervals_t *raw = nullptr;
-    const int status = bwGetOverlappingIntervalsChecked(file, chrom, start, end, &raw);
+    bwIntervalFault_t fault{};
+    const int status = bwGetOverlappingIntervalsChecked(file, chrom, start, end, &raw, &fault);
     BigWigIntervals result(raw, bwDestroyOverlappingIntervals);
+    if (status && fault.reason != BW_INTERVAL_OK) {
+        // Same wording as the bedGraph reader (region_signal.cpp).
+        const std::string name(chrom);
+        const auto span = [&](uint32_t s, uint32_t e) {
+            return name + ":" + std::to_string(s) + "-" + std::to_string(e);
+        };
+        const std::string file_name = "bigWig '" + dtp::display_path(path) + "' ";
+        const std::string here = span(fault.start, fault.end);
+        const std::string before = span(fault.prevStart, fault.prevEnd);
+        if (fault.reason == BW_INTERVAL_EMPTY)
+            throw std::runtime_error(file_name + "has an empty interval: " + here);
+        if (fault.reason == BW_INTERVAL_UNSORTED)
+            throw std::runtime_error(file_name + "is not sorted: " + before + " before " + here);
+        throw std::runtime_error(file_name + "has overlapping intervals: " + before + " and " + here);
+    }
     if (status)
         throw std::runtime_error("Failed reading bigWig '" + dtp::display_path(path) + "' at " +
             chrom + ":" + std::to_string(start) + "-" + std::to_string(end) +

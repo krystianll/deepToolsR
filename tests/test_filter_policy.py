@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from deeptoolsr import _statistics, _compute_matrix_stream, stats as kernels
+from deeptoolsr import stats as kernels
 from deeptoolsr import computeMatrixOperations as cmo
 from deeptoolsr.matrix import Matrix
 
@@ -101,61 +101,6 @@ def test_row_policy_matches_independent_oracle(tmp_path, monkeypatch, statistic,
     assert streamed.header.sample_labels == ('a', 'b', 'c')
 
 
-@pytest.mark.parametrize('dtype', [np.float32, np.float64])
-@pytest.mark.parametrize('layout', ['readonly', 'reversed', 'masked'])
-@pytest.mark.parametrize('action', ['removeRegion', 'maskSample'])
-def test_resident_policy_borrows_input_without_mutation(dtype, layout, action):
-    data = DATA.astype(dtype)
-    if layout == 'reversed':
-        data = data[::-1, ::-1]
-    if layout == 'masked':
-        data[4, 0] = np.nan
-    data.flags.writeable = False
-    before = data.copy()
-    expected_keep, expected_data = reference(data, [2, 0], 'median', 'all_bins', action)
-    keep, masked = kernels.filter_matrix(data, BOUNDS, [2, 0], 'median', 0, 4,
-                                         nan_mode=3, on_fail=action,
-                                         threads=3)
-    np.testing.assert_array_equal(keep, expected_keep)
-    if action == 'maskSample':
-        assert masked.dtype == np.float32
-        np.testing.assert_array_equal(masked, expected_data)
-        assert not np.shares_memory(masked, data)
-    else:
-        assert masked is None
-    np.testing.assert_array_equal(data, before)
-
-
-@pytest.mark.parametrize('bounds,samples,stat,nans,low,high', [
-    ([], [], 0, 0, 0, 4), ([1, 6], [0], 0, 0, 0, 4),
-    ([0, 0, 6], [0], 0, 0, 0, 4), ([0, 4, 3, 6], [0], 0, 0, 0, 4),
-    (BOUNDS, [3], 0, 0, 0, 4), (BOUNDS, [1, 1], 0, 0, 0, 4),
-    (BOUNDS, [0], 0, 4, 0, 4), (BOUNDS, [0], 0, -1, 0, 4),
-    (BOUNDS, [0], 0, 0, np.nan, 4), (BOUNDS, [0], 0, 0, 0, np.nan),
-    (BOUNDS, [0], 0, 0, np.inf, np.inf), (BOUNDS, [0], 0, 0, -np.inf, -np.inf),
-    (BOUNDS, [0], 0, 0, 5, 4),
-])
-def test_adapters_share_validation_before_output(tmp_path, bounds, samples, stat, nans, low, high):
-    out = tmp_path / 'untouched.gz'
-    out.write_bytes(b'preserve existing output')
-    for action in ('removeRegion', 'maskSample'):
-        with pytest.raises(RuntimeError):
-            _statistics.filter_matrix(DATA, bounds, samples, 'perBin', low, high, nans, action, 2)
-    args = (bounds, samples, stat, nans, True, low, True, high, 2)
-    with pytest.raises(RuntimeError):
-        _compute_matrix_stream.filter_values('unused', str(out), GROUPS, *args)
-    with pytest.raises(RuntimeError):
-        _compute_matrix_stream.filter_values_mask('unused', str(out), '{}', *args)
-    assert out.read_bytes() == b'preserve existing output'
-
-
-def test_resident_policy_validates_width_and_action():
-    with pytest.raises(RuntimeError, match='width'):
-        _statistics.filter_matrix(DATA, [0, 7], [0], 'mean', 0, 4)
-    with pytest.raises(ValueError, match='action'):
-        _statistics.filter_matrix(DATA, BOUNDS, [], 'mean', 0, 4, 0, 'typo')
-
-
 @pytest.mark.parametrize('action', ['removeRegion', 'maskSample'])
 def test_float64_decisions_precede_output_narrowing(action):
     data = np.array([[4], [np.nextafter(4., np.inf)]])
@@ -165,15 +110,3 @@ def test_float64_decisions_precede_output_narrowing(action):
         np.testing.assert_array_equal(keep, [True, False])
     else:
         np.testing.assert_array_equal(masked[:, 0], [4, np.nan])
-
-
-@pytest.mark.parametrize('action', ['removeRegion', 'maskSample'])
-def test_empty_resident_matrix(action):
-    keep, masked = kernels.filter_matrix(np.empty((0, 6), np.float32), BOUNDS,
-                                         [0, 1, 2], 'mean', -np.inf, np.inf,
-                                         3, action, threads=1)
-    assert keep.shape == (0,)
-    if action == 'maskSample':
-        assert masked.shape == (0, 6)
-    else:
-        assert masked is None

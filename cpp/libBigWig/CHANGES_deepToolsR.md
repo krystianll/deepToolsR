@@ -9,17 +9,21 @@ docs, tests and CI files are omitted. deepToolsR builds it with `NOCURL`
 
 ## Changes
 
-- `bwWrite.c`, `bwRead.c`, `bigWig.h`: data blocks are compressed with
-  libdeflate's zlib encoder instead of zlib `compress()` (2-3x faster, same
-  zlib stream format). `bwWriteBuffer_t` gains `compressLevel` (default
-  `Z_DEFAULT_COMPRESSION`, mapped to level 6; clamped to 12) and a lazily
-  allocated `compressor`, freed in `bwDestroyWriteBuffer`. The compression
-  buffer is sized to the larger of zlib's and libdeflate's bounds.
+- `bwWrite.c`, `bigWig.h`: new `bwSetBlockSink(fp, sink, ctx)` and
+  `bwWriteBlock()`. With a sink set, `flushBuffer` hands each full,
+  uncompressed data block (`bwBlockSink_t`) to the caller instead of
+  compressing and writing it; the caller compresses the blocks (deepToolsR:
+  libdeflate, in parallel, `cpp/bigwig_writer.hpp`) and writes them in order
+  with `bwWriteBlock`, which also indexes them. `bwFinalize` calls the sink
+  once more with a NULL block after the last flush so it writes what it holds.
+  Without a sink, blocks are compressed with zlib `compress()` as upstream.
 - `bwRead.c`, `io.c`, `bigWig.h`: new `bwCloseChecked()` / `urlCloseChecked()`
   return a nonzero status when finalising or `fclose` fails, so truncated
   output is reported to the caller; `bwClose()`/`urlClose()` wrap them.
 - `bwValues.c`, `bigWig.h`: new `bwGetOverlappingIntervalsChecked()` tells an
   empty result apart from a failed read; `bwGetOverlappingIntervals()` wraps it.
+  Its decode loop refuses empty, unsorted and overlapping intervals of a
+  chromosome (status 2) and names the offending pair in a `bwIntervalFault_t`.
 - `bwRead.c`, `bwValues.c`, `bwValues.h`, `bwCommon.h`: hardening against
   malformed or corrupt files: bounded index-tree depth (`BW_MAX_TREE_DEPTH`)
   and rejection of ancestor cycles, child/item counts checked against the
@@ -35,7 +39,8 @@ docs, tests and CI files are omitted. deepToolsR builds it with `NOCURL`
   but calls the builder (`bwZoomBuilder_t`) instead of `constructZoomLevels`;
   the builder returns, per level, caller-owned, already compressed blocks
   (`bwZoomBlock_t`: extent, size, bytes) and their count (stored in `nNodes`,
-  which `writeZoomLevels` only compares for duplicate levels).
+  which `writeZoomLevels` uses to drop duplicate levels and to bound its
+  block-writing loop).
   `writeZoomLevels` writes those blocks and their index entries instead of
   compressing its own zoom buffers; the zoom R-tree and headers are written as
   before. `bwWriteBuffer_t` gains `zoomBuilder`, `zoomBuilderCtx` and

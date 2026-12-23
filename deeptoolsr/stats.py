@@ -295,7 +295,7 @@ def scan_prepared_matrix(data, probabilities, exact=False, *, threads,
 
 
 @dataclass(frozen=True)
-class ProfileStatistics:
+class SeriesStatistics:
     """Numeric centre and optional interval for one projected block."""
 
     x: np.ndarray
@@ -344,7 +344,7 @@ def calculate_profile_statistics(block, options, *, threads):
 
     center = np.ma.asarray(center)
     x = np.arange(center.size)
-    return ProfileStatistics(
+    return SeriesStatistics(
         x=x, center=center,
         lower=None if lower is None else np.ma.asarray(lower),
         upper=None if upper is None else np.ma.asarray(upper),

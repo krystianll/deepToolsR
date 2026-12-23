@@ -717,6 +717,36 @@
         "solver": "shared_gap"
       }
     ],
+    "matrix_colorbar_below_common_enlarges": [
+      {
+        "choices": [
+          [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.014111111111111126",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.0",
+        "solver": "shared_gap"
+      }
+    ],
     "matrix_colorbar_scopes_below": [
       {
         "choices": [
@@ -1068,6 +1098,74 @@
         "solver": "shared_gap"
       }
     ],
+    "matrix_heatmap_column_gap_cap": [
+      {
+        "choices": [
+          [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.1603945903979666",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0
+          ],
+          [
+            1
+          ]
+        ],
+        "objective_cost": "0.2560194805313771",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.1603945903979666",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0
+          ],
+          [
+            1
+          ]
+        ],
+        "objective_cost": "0.2560194805313771",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.0",
+        "solver": "shared_gap"
+      }
+    ],
     "matrix_label_runs": [
       {
         "choices": [
@@ -1107,6 +1205,40 @@
           ]
         ],
         "objective_cost": "0.0",
+        "solver": "shared_gap"
+      }
+    ],
+    "matrix_long_x_headers_wrap": [
+      {
+        "choices": [
+          [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.014111111111111126",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.1600161317663613",
         "solver": "shared_gap"
       }
     ],
@@ -1394,6 +1526,60 @@
             0
           ],
           [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.0",
+        "solver": "shared_gap"
+      }
+    ],
+    "matrix_stack_span_strict": [
+      {
+        "choices": [
+          [
+            2,
+            2
+          ]
+        ],
+        "objective_cost": "0.42300392658886576",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.0",
+        "solver": "shared_gap"
+      }
+    ],
+    "matrix_title_gap_growth_off": [
+      {
+        "choices": [
+          [
+            0,
+            0
+          ]
+        ],
+        "objective_cost": "0.014111111111111126",
+        "solver": "shared_gap"
+      },
+      {
+        "choices": [
+          [
+            0,
+            0,
             0,
             0
           ]
@@ -1830,28 +2016,6 @@
         ],
         "objective_cost": "0.0",
         "solver": "shared_gap"
-      }
-    ]
-  },
-  "below_common_direct": {
-    "test_below_common_pareto_pruning_matches_exhaustive_greedy_oracle": [
-      {
-        "choices": [
-          0,
-          1,
-          1,
-          1,
-          1
-        ],
-        "solver": "below_common"
-      }
-    ],
-    "test_below_common_selector_prefers_legal_break_over_equal_geometry_fallback": [
-      {
-        "choices": [
-          1
-        ],
-        "solver": "below_common"
       }
     ]
   },

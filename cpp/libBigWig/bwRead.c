@@ -1,6 +1,5 @@
 #include "bigWig.h"
 #include "bwCommon.h"
-#include <libdeflate.h>  /* deepToolsR: free the block compressor */
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -327,7 +326,6 @@ static void bwDestroyWriteBuffer(bwWriteBuffer_t *wb, uint32_t nLevels) {
     bwZoomBuffer_t *zb, *next;
     if(wb->p) free(wb->p);
     if(wb->compressP) free(wb->compressP);
-    if(wb->compressor) libdeflate_free_compressor((struct libdeflate_compressor*)wb->compressor);
     if(wb->firstZoomBuffer) {
         for(i=0; i<nLevels; i++) {
             for(zb = wb->firstZoomBuffer[i]; zb; zb = next) {

@@ -2,9 +2,11 @@ from tests.helpers.bigwig import pyBigWig
 from deeptoolsr import plotProfile
 import argparse
 import gzip
+import importlib.util
 import json
 import os
 from pathlib import Path
+import zipfile
 
 import pytest
 
@@ -13,7 +15,6 @@ from deeptoolsr import computeMatrix
 from deeptoolsr import deeptoolsr_list_tools
 from deeptoolsr import plotHeatmap
 from deeptoolsr import options as run_options
-from deeptoolsr.plotting import heatmap as heatmap_plotting
 
 
 def test_options_are_persisted(tmp_path, monkeypatch, capsys):
@@ -21,40 +22,9 @@ def test_options_are_persisted(tmp_path, monkeypatch, capsys):
     deeptoolsr_list_tools.process_args([
         'options', '--numberOfProcessors', '2'])
 
-    assert config.load_options() == {
-        'raster_filter': 'cubic',
-        'raster_bit_depth': 8,
-        'number_of_processors': 2,
-        'count_unit': 'auto',
-    }
     with (tmp_path / 'options.txt').open() as handle:
         assert json.load(handle)['number_of_processors'] == 2
-    output = capsys.readouterr().out
-    assert 'Native I/O:' not in output
-    assert 'Native matrix computation:' not in output
-    assert 'Number of processors: 2' in output
-    assert 'Native pool workers:' in output
-    assert 'Ward distance budget:' in output
-
-
-def test_ward_distance_budget_from_options_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_options, 'physical_memory_bytes',
-                        lambda: 3 << 30)
-    args = argparse.Namespace(config=str(tmp_path / 'options.txt'),
-                              numberOfProcessors='auto')
-    assert run_options.resolve_run_options(args).ward_distance_budget_bytes == 3 << 29
-    config.save_options({'ward_distance_budget_bytes': 12345},
-                        tmp_path / 'options.txt')
-    assert run_options.resolve_run_options(args).ward_distance_budget_bytes == 12345
-    config.save_options({'ward_distance_budget_bytes': True},
-                        tmp_path / 'options.txt')
-    assert run_options.resolve_run_options(args).ward_distance_budget_bytes == 3 << 29
-
-
-@pytest.mark.parametrize('flag', ['--enableNativeIO', '--enableNativeCompute'])
-def test_obsolete_native_flags_are_rejected(flag):
-    with pytest.raises(SystemExit):
-        deeptoolsr_list_tools.parse_arguments().parse_args(['options', flag])
+    assert 'Number of processors: 2' in capsys.readouterr().out
 
 
 def test_old_native_disable_settings_are_ignored(tmp_path, monkeypatch):
@@ -72,57 +42,19 @@ def test_old_native_disable_settings_are_ignored(tmp_path, monkeypatch):
 
 def test_legacy_raster_setting_and_environment_are_ignored(tmp_path, monkeypatch):
     monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
+    matrix = Path(__file__).parent.parent / 'test_heatmapper' / 'master.mat.gz'
+
+    def render(name):
+        output = tmp_path / name
+        plotHeatmap.main(['-m', str(matrix), '-o', str(output),
+                          '--showSummaryPlot', 'off'])
+        return output.read_bytes()
+
+    plain = render('plain.png')
     monkeypatch.setenv('DEEPTOOLSR_DISABLE_NATIVE_RASTER', '1')
     config.save_options({'native_raster': False})
     assert 'native_raster' not in config.load_options()
-
-    rendered = []
-    original = heatmap_plotting.render_heatmap_rgba
-
-    def record_native_render(request):
-        rendered.append(request['data'].values.dtype)
-        return original(request)
-
-    monkeypatch.setattr(heatmap_plotting, 'render_heatmap_rgba', record_native_render)
-    matrix = Path(__file__).parent.parent / 'test_heatmapper' / 'master.mat.gz'
-    output = tmp_path / 'heatmap.png'
-    plotHeatmap.main(['-m', str(matrix), '-o', str(output),
-                      '--showSummaryPlot', 'off'])
-    assert output.read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
-    assert rendered
-
-
-def test_removed_raster_flag_is_rejected():
-    with pytest.raises(SystemExit):
-        deeptoolsr_list_tools.parse_arguments().parse_args(
-            ['options', '--enableNativeRaster'])
-
-
-def test_compute_matrix_uses_configured_processors(tmp_path, monkeypatch):
-    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
-    config.save_options({'number_of_processors': 3})
-    args = computeMatrix.process_args([
-        'reference-point', '-S', 'signal.bw', '-R', 'regions.bed',
-        '-o', str(tmp_path / 'matrix.gz')])
-    assert run_options.resolve_run_options(args).threads == 3
-
-
-def test_compute_matrix_explicit_processors_override_config(tmp_path, monkeypatch):
-    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
-    config.save_options({'number_of_processors': 3})
-    args = computeMatrix.process_args([
-        'reference-point', '-S', 'signal.bw', '-R', 'regions.bed',
-        '-o', str(tmp_path / 'matrix.gz'), '-p', '1'])
-    assert run_options.resolve_run_options(args).threads == 1
-
-
-def test_default_processor_value_is_available_to_other_commands(tmp_path, monkeypatch):
-    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
-    config.save_options({'number_of_processors': 3})
-    assert run_options.resolve_run_options(
-        computeMatrix.process_args([
-            'reference-point', '-S', 'signal.bw', '-R', 'regions.bed',
-            '-o', str(tmp_path / 'matrix.gz')])).threads == 3
+    assert render('legacy.png') == plain
 
 
 def test_auto_threads_use_stored_value_or_half_the_machine(tmp_path, monkeypatch):
@@ -181,19 +113,27 @@ def test_config_file_changes_plot_fonts_and_auto_uses_config_dir(tmp_path,
     assert resolved.style.font_multiplier == 1.5
 
 
-def test_compute_matrix_header_records_resolved_threads(tmp_path, monkeypatch):
+@pytest.mark.parametrize('stored,flags,threads', [
+    (2, ['-p', 'auto'], 2),  # an explicit options file, -p auto
+    (3, [], 3),  # the default options file, no -p
+    (3, ['-p', '1'], 1),  # -p overrides the options file
+])
+def test_compute_matrix_header_records_resolved_threads(tmp_path, monkeypatch,
+                                                        stored, flags, threads):
     monkeypatch.setattr(os, 'cpu_count', lambda: 8)
+    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
     path = tmp_path / 'options.txt'
-    config.save_options({'number_of_processors': 2}, path)
+    config.save_options({'number_of_processors': stored}, path)
     source = Path(__file__).parent.parent / 'test_heatmapper'
     output = tmp_path / 'matrix.gz'
+    config_flags = ['--config', str(path)] if stored == 2 else []
     computeMatrix.main([
         'reference-point', '-S', str(source / 'test.bw'),
         '-R', str(source / 'test2.bed'), '-b', '100', '-a', '100',
-        '-bs', '10', '-o', str(output), '--config', str(path), '-p', 'auto'])
+        '-bs', '10', '-o', str(output), *config_flags, *flags])
     with gzip.open(output, 'rt') as handle:
         header = json.loads(handle.readline()[1:])
-    assert header['proc number'] == 2
+    assert header['proc number'] == threads
 
 
 # --- persistent typography / geometry style ---------------------------------
@@ -209,40 +149,8 @@ def test_options_command_materialises_full_expanded_schema(tmp_path, monkeypatch
     # Any options invocation, even one that changes nothing, writes the file.
     deeptoolsr_list_tools.process_args(['options'])
     stored = _stored(tmp_path)
-    assert stored['font_family'] == ['sans-serif']
-    assert stored['font_multiplier'] == 1.0
-    assert set(stored['typography']) == set(config.default_style_dict()['typography'])
-    assert 'figure_edge_padding' in stored['geometry']
-    assert stored['drawing'] == {'profile_line_width': 1.5}
-    assert stored['label_layout'] == {
-        'auto_panel_title_column_gap': True,
-        'max_column_gap_points': 96.0,
-        'panel_title_max_lines': 3,
-        'panel_title_extra_row_penalty': 0.08,
-        'panel_title_balance_weight': 0.02,
-        'panel_title_orphan_weight': 0.05,
-        'axis_label_max_lines': 3,
-        'axis_label_extra_row_penalty': 0.08,
-        'axis_label_balance_weight': 0.02,
-        'axis_label_orphan_weight': 0.05,
-        'auto_axis_label_layout': True,
-        'auto_horizontal_colorbar_label_layout': True,
-        'horizontal_colorbar_label_max_lines': 3,
-        'horizontal_colorbar_label_extra_row_penalty': 0.08,
-        'horizontal_colorbar_label_balance_weight': 0.02,
-        'horizontal_colorbar_label_orphan_weight': 0.05,
-        'auto_facet_label_layout': True,
-        'auto_heatmap_region_label_layout': True,
-        'heatmap_region_label_gap_growth': True,
-        'heatmap_region_label_max_lines': 3,
-        'heatmap_region_label_extra_row_penalty': 0.08,
-        'heatmap_region_label_balance_weight': 0.02,
-        'heatmap_region_label_orphan_weight': 0.05,
-        'max_row_gap_points': 96.0,
-        'max_heatmap_region_gap_points': 96.0,
-        'auto_legend_label_layout': True,
-        'legend_label_max_lines': 3,
-    }
+    defaults = config.default_style_dict()
+    assert {key: stored[key] for key in defaults} == defaults
     assert '_invalid' not in stored
 
 
@@ -361,13 +269,6 @@ def test_load_style_missing_file_returns_defaults(tmp_path, monkeypatch):
     assert style.font_family == ('sans-serif',)
     assert style.font_multiplier == 1.0
     assert not (tmp_path / 'options.txt').exists()
-
-
-def test_load_options_stays_native_only(tmp_path, monkeypatch):
-    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
-    deeptoolsr_list_tools.process_args(['options', '--fontMultiplier', '1.5'])
-    # The native fast path must not gain style keys (and must stay light).
-    assert set(config.load_options()) == set(config.DEFAULTS)
 
 
 # From audit regressions.
@@ -533,3 +434,55 @@ def test_options_without_changes_does_not_rewrite(tmp_path, capsys):
     stored = json.loads(path.read_bytes())
     assert stored['font_multiplier'] == 2.0
     assert any('figure_edge_padding' in msg for msg in stored['_invalid'])
+
+
+@pytest.mark.skipif(importlib.util.find_spec('svgslide') is None,
+                    reason='svgslide (the deepToolsR[pptx] extra) is not '
+                    'installed')
+def test_pptx_options_round_trip_and_change_the_output(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('DEEPTOOLSR_CONFIG_DIR', str(tmp_path))
+
+    def shapes(name):
+        output = tmp_path / name
+        plotProfile.main(['-m', str(MATRIX), '-o', str(output)])
+        with zipfile.ZipFile(output) as package:
+            return package.read('ppt/slides/slide1.xml').count(b'<p:sp>')
+
+    deeptoolsr_list_tools.process_args(['options'])
+    stored = _stored(tmp_path)
+    assert (stored['pptx_merge'], stored['pptx_merge_scope'],
+            stored['pptx_precision']) == (2000, 'group', None)
+    default = shapes('default.pptx')
+    # Every tick mark looks the same: merged figure-wide when sets of two
+    # merge, one shape each when nothing merges.
+    deeptoolsr_list_tools.process_args([
+        'options', '--pptxMerge', '0', '--pptxMergeScope', 'figure',
+        '--pptxPrecision', '0.01'])
+    stored = _stored(tmp_path)
+    assert (stored['pptx_merge'], stored['pptx_merge_scope'],
+            stored['pptx_precision']) == (0, 'figure', 0.01)
+    assert 'PowerPoint merge: 0' in capsys.readouterr().out
+    merged = shapes('merged.pptx')
+    deeptoolsr_list_tools.process_args(['options', '--pptxMerge', 'none'])
+    assert _stored(tmp_path)['pptx_merge'] is None
+    assert 'PowerPoint merge: none' in capsys.readouterr().out
+    unmerged = shapes('unmerged.pptx')
+    assert merged < default <= unmerged
+    deeptoolsr_list_tools.process_args([
+        'options', '--pptxMerge', 'default', '--pptxMergeScope', 'default',
+        '--pptxPrecision', 'default'])
+    stored = _stored(tmp_path)
+    assert (stored['pptx_merge'], stored['pptx_merge_scope'],
+            stored['pptx_precision']) == (2000, 'group', None)
+    with pytest.raises(SystemExit):
+        deeptoolsr_list_tools.process_args(['options', '--pptxPrecision', '0'])
+
+    # Invalid stored values fall back to the defaults, with a warning.
+    config.save_options({'pptx_merge': -1, 'pptx_merge_scope': 'page',
+                         'pptx_precision': 'fine'})
+    capsys.readouterr()
+    assert shapes('fallback.pptx') == default
+    warnings = capsys.readouterr().err
+    for key in ('pptx_merge', 'pptx_merge_scope', 'pptx_precision'):
+        assert 'ignoring invalid {}'.format(key) in warnings

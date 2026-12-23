@@ -35,13 +35,18 @@ def make_tracks(tmp_path):
     return paths, arrays
 
 
-@pytest.mark.parametrize("operation", ["sum", "mean"])
+# Every operation, format, writer setting and thread count occurs at least once.
 @pytest.mark.parametrize(
-    "format_name,suffix",
-    [("bigwig", ".bw"), ("bedgraph", ".bg"), ("bedgraph", ".bg.gz")],
+    "operation,format_name,suffix,bins,compression,zooms,threads",
+    [
+        ("sum", "bigwig", ".bw", 1, 1, 0, "1"),
+        ("mean", "bigwig", ".bw", 7, 12, 3, "max"),
+        ("sum", "bedgraph", ".bg", 7, 12, 3, "max"),
+        ("mean", "bedgraph", ".bg", 1, 1, 0, "1"),
+        ("sum", "bedgraph", ".bg.gz", 7, 12, 3, "1"),
+        ("mean", "bedgraph", ".bg.gz", 1, 1, 0, "max"),
+    ],
 )
-@pytest.mark.parametrize("bins,compression,zooms", [(1, 1, 0), (7, 12, 3)])
-@pytest.mark.parametrize("threads", ["1", "max"])
 def test_merge_cli_settings_preserve_bin_formula(
     tmp_path, operation, format_name, suffix, bins, compression, zooms, threads
 ):
@@ -133,10 +138,6 @@ def test_raster_settings_roundtrip_and_native_constant_field(
             str(bits),
         ]
     )
-    resolved = run_options.resolve_run_options(
-        argparse.Namespace(config='auto', numberOfProcessors=1))
-    assert resolved.raster.filter == filter_name
-    assert resolved.raster.bit_depth == bits
     stored = json.loads(config.options_path().read_text())
     assert stored["raster_filter"] == filter_name and stored["raster_bit_depth"] == bits
     # A normalized resampling kernel must preserve a constant color at edges too.
@@ -149,8 +150,8 @@ def test_raster_settings_roundtrip_and_native_constant_field(
         5.0,
         9,
         7,
-        resolved.raster.filter,
-        resolved.raster.bit_depth,
+        stored["raster_filter"],
+        stored["raster_bit_depth"],
         1,
     )
     np.testing.assert_array_equal(pixels, np.tile(lut[0], (9, 7, 1)))

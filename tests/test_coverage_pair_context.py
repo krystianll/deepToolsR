@@ -6,8 +6,9 @@ from tests.helpers.bigwig import pyBigWig
 import numpy as np
 import pytest
 
-from tests.helpers.coverage import record, write_bam, read_values
-from deeptoolsr import _coverage, bamCoverage
+from tests.helpers.coverage import every_alignment_format, record, write_bam, read_values  # noqa: F401 (BAM and CRAM)
+from tests.helpers.coverage import coverage_cli, inferred_strandedness
+from deeptoolsr import bamCoverage
 
 pysam = pytest.importorskip("pysam")
 
@@ -15,9 +16,8 @@ pysam = pytest.importorskip("pysam")
 @pytest.mark.parametrize("start", [150, 250])
 @pytest.mark.parametrize("overlap_filter", [False, True])
 @pytest.mark.parametrize("redundant_regions", [False, True])
-@pytest.mark.parametrize("window,threads,halo", [(0, 1, 0), (7, 2, 10000)])
 def test_multiple_whitelist_regions_never_multiply_read_counts(
-    tmp_path, start, overlap_filter, redundant_regions, window, threads, halo
+    tmp_path, start, overlap_filter, redundant_regions
 ):
     bam, output = tmp_path / "read.bam", tmp_path / "out.bw"
     write_bam(
@@ -27,10 +27,9 @@ def test_multiple_whitelist_regions_never_multiply_read_counts(
     regions = [(100, 200), (300, 400)]
     if redundant_regions:
         regions += [(100, 200), (150, 200), (300, 350)]
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam), str(output), bin_size=1, aggregation="count",
-        whitelist={"chr1": regions}, filter_by_overlap=overlap_filter,
-        filter_by_overlap_halo=halo, window_size=window, threads=threads,
+        whitelist={"chr1": regions}, filter_by_overlap=overlap_filter, threads=2,
         max_zooms=0,
     )
     expected = np.zeros(500)
@@ -47,7 +46,7 @@ def test_two_whitelisted_exons_in_one_bin_count_as_one_read(tmp_path):
         bam, [record("read", 150, -1, 0, 0, mtid=-1,
                      cigar=((0, 50), (3, 100), (0, 50)))], (500,),
     )
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam), str(output), bin_size=500, aggregation="count",
         whitelist={"chr1": [(100, 200), (300, 400)]},
         filter_by_overlap=True, max_zooms=0,
@@ -61,6 +60,9 @@ SHAPES = {
     "3prime": (55, 60),
     "center": (33, 38),
 }
+# A fragment's 5'/3' end needs a strand (read 1 forward here, so ends are unchanged).
+STRAND = {shape: ["--strandedness", "forward"] if shape in ("5prime", "3prime") else []
+          for shape in SHAPES}
 FILTERS = [
     ("both", [], (60, 60), (99, 147), 1),
     ("include-left", ["--samFlagInclude", "64"], (60, 60), (99, 147), 1),
@@ -94,7 +96,7 @@ def test_pair_shapes_respect_each_filter(
         ["--extendReads", "50"]
         if shape == "extend"
         else ["--collapse", shape, "--collapsedLength", "5"]
-    )
+    ) + STRAND[shape]
     bamCoverage.main(
         [
             "-b",
@@ -137,12 +139,13 @@ def test_missing_mate_contributes_only_the_observed_alignment(
         if shape == "extend"
         else {"collapse": shape, "collapsed_length": 5}
     )
-    _coverage.bam_coverage_bigwig(
+    if STRAND[shape]:
+        kwargs["strandedness"] = "forward"
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=1,
         aggregation=aggregation,
-        window_size=7,
         threads=2,
         max_zooms=0,
         count_unit="fragment",
@@ -157,10 +160,9 @@ def test_missing_mate_contributes_only_the_observed_alignment(
     # The orphaned mate is one counted fragment, so both CPM denominators
     # (the whole library and the retained units) hold exactly that one.
     for denominator in ("library", "filtered"):
-        _coverage.bam_coverage_bigwig(
+        coverage_cli(
             str(bam), str(output), bin_size=1, aggregation="count",
-            normalization="cpm", normalization_denominator=denominator,
-            window_size=7, threads=2, max_zooms=0, count_unit="fragment",
+            normalization="cpm", normalization_denominator=denominator, threads=2, max_zooms=0, count_unit="fragment",
             **kwargs,
         )
         np.testing.assert_allclose(
@@ -169,11 +171,52 @@ def test_missing_mate_contributes_only_the_observed_alignment(
         )
 
 
+ONE_MATE = [record("a", 10, 50, 99, 50), record("b", 150, 110, 83, -50)]
+MATES = [record("a", 50, 10, 147, -50), record("b", 110, 150, 163, 50)]
+FILTERED_MATES = [record("a", 50, 10, 147, -50, mapq=0), record("b", 110, 150, 163, 50, mapq=0)]
+MISSING, BOTH = "only one mate", "both ends of its fragment"
+
+
+@pytest.mark.parametrize("reads,options,warning", [
+    # Read 1 kept: with a forward library the RNA 5' end is read 1's own 5' end;
+    # the 3' end (or a reverse library's 5' end) is the missing read 2's.
+    pytest.param(ONE_MATE, dict(collapse="5prime", strandedness="forward"), None,
+                 id="kept-read-5-prime-end"),
+    pytest.param(ONE_MATE, dict(collapse="3prime", strandedness="forward"), MISSING,
+                 id="missing-mate-3-prime-end"),
+    pytest.param(ONE_MATE, dict(collapse="5prime", strandedness="reverse"), MISSING,
+                 id="missing-mate-5-prime-end"),
+    pytest.param(ONE_MATE, dict(collapse="center"), MISSING, id="one-mate-center-needs-both-ends"),
+    pytest.param(ONE_MATE, dict(extend_reads=50), MISSING, id="one-mate-extend-needs-both-ends"),
+    pytest.param(ONE_MATE, dict(collapse="5prime"), None, id="one-mate-unstranded-end"),
+    pytest.param(ONE_MATE, dict(count_unit="fragment"), None, id="one-mate-plain-fragments"),
+    pytest.param(ONE_MATE + FILTERED_MATES, dict(collapse="5prime", strandedness="forward",
+                                                 min_mapping_quality=30), None,
+                 id="mates-present-but-filtered"),
+    # Both mates, no strandedness: auto counts reads, two marks per fragment.
+    pytest.param(ONE_MATE + MATES, dict(collapse="5prime"), BOTH, id="pairs-unstranded-end"),
+    pytest.param(ONE_MATE + MATES, dict(collapse="3prime"), BOTH, id="pairs-unstranded-3-prime"),
+    pytest.param(ONE_MATE + MATES, dict(collapse="5prime", count_unit="read"), None,
+                 id="pairs-reads-chosen"),
+    pytest.param(ONE_MATE + MATES, dict(collapse="5prime", strandedness="forward"), None,
+                 id="pairs-stranded-end"),
+    pytest.param(ONE_MATE + MATES, dict(collapse="center"), None, id="pairs-center"),
+])
+def test_warns_about_suspicious_fragment_ends(tmp_path, capsys, reads, options, warning):
+    """Warn when the fragment ends placed come from mates missing from the BAM (MC/TLEN),
+    or when auto marks both ends of each pair; not for the kept reads' own 5' ends."""
+    bam = tmp_path / "pairs.bam"
+    write_bam(bam, reads)
+    options = {"count_unit": "auto", **options}
+    coverage_cli(str(bam), str(tmp_path / "out.bw"), bin_size=1, max_zooms=0, **options)
+    err = capsys.readouterr().err
+    assert [text for text in (MISSING, BOTH) if text in err] == ([warning] if warning else [])
+
+
 @pytest.mark.parametrize("shape", ["extend", "5prime", "3prime", "center"])
 @pytest.mark.parametrize("aggregation", ["sum", "count"])
-@pytest.mark.parametrize("threads,window", [(1, 0), (2, 11)])
 def test_long_pair_entire_placement_is_window_independent(
-    tmp_path, shape, aggregation, threads, window
+    tmp_path, shape, aggregation
 ):
     bam, output = tmp_path / "long.bam", tmp_path / "out.bw"
     start, end, length = 130, 2080090, 2100000
@@ -186,17 +229,19 @@ def test_long_pair_entire_placement_is_window_independent(
         (length,),
     )
     kwargs = (
-        {"extend_reads": 100}
+        # The limit raised to the span, so the pair stays one fragment.
+        {"extend_reads": 100, "max_fragment_length": end - start}
         if shape == "extend"
         else {"collapse": shape, "collapsed_length": 20}
     )
-    _coverage.bam_coverage_bigwig(
+    if STRAND[shape]:
+        kwargs["strandedness"] = "forward"
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=100,
         aggregation=aggregation,
-        threads=threads,
-        window_size=window,
+        threads=2,
         max_zooms=0,
         count_unit="fragment",
         **kwargs,
@@ -221,7 +266,7 @@ def test_long_pair_entire_placement_is_window_independent(
 def test_reverse_single_end_extension_reaches_previous_windows(tmp_path, threads):
     bam, output = tmp_path / "reverse.bam", tmp_path / "out.bw"
     write_bam(bam, [record("single", 1200000, -1, 16, 0)], (1500000,))
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=10,
@@ -235,43 +280,49 @@ def test_reverse_single_end_extension_reaches_previous_windows(tmp_path, threads
     np.testing.assert_array_equal(read_values(output), expected)
 
 
+# A single read's length: its span POS..reference end with --edgeGaps include
+# (the default, as samtools rlen), M+D+=+X with --edgeGaps deeptools (deepTools
+# getTLen: introns never count).
 @pytest.mark.parametrize(
-    "cigar,length",
+    "cigar,lengths",
     [
-        (((0, 10),), 10),
-        (((0, 5), (3, 100), (0, 5)), 10),
-        (((0, 5), (2, 5), (0, 5)), 15),
-        (((0, 5), (1, 5), (0, 5)), 10),
-        (((4, 5), (7, 5), (8, 5)), 10),
+        (((0, 10),), {"include": 10, "deeptools": 10}),
+        (((0, 5), (3, 100), (0, 5)), {"include": 110, "deeptools": 10}),
+        (((0, 5), (2, 5), (0, 5)), {"include": 15, "deeptools": 15}),
+        (((0, 5), (1, 5), (0, 5)), {"include": 10, "deeptools": 10}),
+        (((4, 5), (7, 5), (8, 5)), {"include": 10, "deeptools": 10}),
     ],
 )
 @pytest.mark.parametrize("offset", [-1, 0, 1])
 @pytest.mark.parametrize("which", ["min", "max"])
 def test_zero_tlen_cigar_length_filter_boundaries(
-    tmp_path, cigar, length, offset, which
+    tmp_path, cigar, lengths, offset, which
 ):
     bam, output = tmp_path / "single.bam", tmp_path / "out.bw"
     read = record("single", 10, -1, 0, 0, cigar=cigar)
     write_bam(bam, [read])
-    threshold = length + offset
-    _coverage.bam_coverage_bigwig(
-        str(bam),
-        str(output),
-        bin_size=1,
-        aggregation="count",
-        max_zooms=0,
-        **{which + "_fragment_length": threshold},
-    )
-    expected = np.zeros(200)
-    retained = length >= threshold if which == "min" else length <= threshold
-    if retained:
-        for begin, end in read.get_blocks():
-            expected[begin:end] = 1
-    np.testing.assert_array_equal(read_values(output), expected)
+    for mode, length in lengths.items():
+        threshold = length + offset
+        coverage_cli(
+            str(bam),
+            str(output),
+            bin_size=1,
+            aggregation="count",
+            max_zooms=0,
+            **({} if mode == "include" else {"edge_gaps": mode}),
+            **{which + "_fragment_length": threshold},
+        )
+        expected = np.zeros(200)
+        retained = length >= threshold if which == "min" else length <= threshold
+        if retained:
+            for begin, end in read.get_blocks():
+                expected[begin:end] = 1
+        np.testing.assert_array_equal(read_values(output), expected, err_msg=mode)
 
 
 @pytest.mark.parametrize("region_kind", ["whitelist", "blacklist"])
-def test_overlap_finds_mate_on_another_chromosome(tmp_path, region_kind):
+def test_overlap_judges_mates_on_two_chromosomes_alone(tmp_path, region_kind):
+    # Not a proper pair: each mate is kept or dropped by its own blocks.
     bam, output = tmp_path / "interchrom.bam", tmp_path / "out.bw"
     write_bam(
         bam,
@@ -281,20 +332,19 @@ def test_overlap_finds_mate_on_another_chromosome(tmp_path, region_kind):
         ],
         (200, 200),
     )
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=10,
         aggregation="count",
         filter_by_overlap=True,
-        filter_by_overlap_halo=0,
         max_zooms=0,
         threads=2,
         **{region_kind: {"chr1": [(10, 20)]}},
     )
     for chrom, start in [("chr1", 10), ("chr2", 90)]:
         expected = np.zeros(200)
-        if region_kind == "whitelist":
+        if (region_kind == "whitelist") == (chrom == "chr1"):
             expected[start: start + 10] = 1
         np.testing.assert_array_equal(read_values(output, chrom), expected)
 
@@ -310,7 +360,7 @@ def test_overlap_does_not_mix_read_groups_or_failed_mate_filters(tmp_path):
             record("same", 90, 10, 147, -90, group="B"),
         ],
     )
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=10,
@@ -318,7 +368,6 @@ def test_overlap_does_not_mix_read_groups_or_failed_mate_filters(tmp_path):
         min_mapping_quality=30,
         filter_by_overlap=True,
         whitelist={"chr1": [(10, 20)]},
-        window_size=1,
         threads=2,
         normalization="cpm",
         normalization_denominator="filtered",
@@ -343,7 +392,7 @@ def test_filtered_alignment_class_cannot_overwrite_primary_mate(
             record("pair", 90, 10, 147, -90),
         ],
     )
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=1,
@@ -373,7 +422,7 @@ def test_overlap_cache_eviction_preserves_exact_mate_decisions(tmp_path, threads
             record(str(i), right, left, 147, left - right - 10),
         ]
     write_bam(bam, reads, (2100000,))
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam),
         str(output),
         bin_size=10,
@@ -381,7 +430,6 @@ def test_overlap_cache_eviction_preserves_exact_mate_decisions(tmp_path, threads
         filter_by_overlap=True,
         whitelist={"chr1": [(0, 21000)]},
         threads=threads,
-        filter_by_overlap_halo=0,
         max_zooms=0,
     )
     expected = np.zeros(2100000)
@@ -389,46 +437,13 @@ def test_overlap_cache_eviction_preserves_exact_mate_decisions(tmp_path, threads
     np.testing.assert_array_equal(read_values(output), expected)
 
 
-def test_duplicate_qnames_use_reciprocal_mate_coordinates(tmp_path):
-    bam, output = tmp_path / "duplicate-qname.bam", tmp_path / "out.bw"
-    write_bam(
-        bam,
-        [
-            record("same", 10, 50, 99, 50),
-            record("same", 50, 10, 147, -50),
-            record("same", 10, 90, 99, 90),
-            record("same", 90, 10, 147, -90),
-        ],
-    )
-    _coverage.bam_coverage_bigwig(
-        str(bam), str(output), bin_size=1, aggregation="sum",
-        extend_reads=100, max_zooms=0, count_unit="fragment",
-    )
+def test_reciprocal_same_start_mates_without_read_bits_are_one_fragment(tmp_path):
+    bam, output = tmp_path / "ambiguous.bam", tmp_path / "out.bw"
+    write_bam(bam, [record("s", 20, 20, 35, 10), record("s", 20, 20, 19, -10)], (200,))
+    coverage_cli(str(bam), str(output), bin_size=1, aggregation="count",
+                 max_zooms=0, count_unit="fragment")
     expected = np.zeros(200)
-    expected[10:60] += 1
-    expected[10:100] += 1
-    np.testing.assert_array_equal(read_values(output), expected)
-
-
-def test_duplicate_qnames_do_not_borrow_overlap_decisions(tmp_path):
-    bam, output = tmp_path / "duplicate-overlap.bam", tmp_path / "out.bw"
-    write_bam(
-        bam,
-        [
-            record("same", 10, 50, 99, 50),
-            record("same", 10, 90, 99, 90,
-                   cigar=((0, 3), (3, 7), (0, 7))),
-            record("same", 50, 10, 147, -50),
-            record("same", 90, 10, 147, -90),
-        ],
-    )
-    _coverage.bam_coverage_bigwig(
-        str(bam), str(output), bin_size=1, aggregation="count",
-        filter_by_overlap=True, whitelist={"chr1": [(15, 18)]},
-        max_zooms=0,
-    )
-    expected = np.zeros(200)
-    expected[10:20] = expected[50:60] = 1
+    expected[20:30] += 1
     np.testing.assert_array_equal(read_values(output), expected)
 
 
@@ -442,7 +457,7 @@ def test_short_extension_fills_a_singletons_whole_span(tmp_path):
         record("discordant", 80, 120, 65, 0),
     ]
     write_bam(bam, reads)
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam), str(output), bin_size=1, aggregation="count",
         extend_reads=3, filter_mode="deeptools", max_zooms=0,
     )
@@ -458,13 +473,13 @@ def test_false_proper_pair_flag_uses_singleton_model(tmp_path):
         bam,
         [record("bad", 10, 50, 67, 50), record("bad", 50, 10, 131, -50)],
     )
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam), str(output), bin_size=1, aggregation="count",
         extend_reads=20, filter_mode="deeptools", max_zooms=0,
     )
     expected = np.zeros(200)
-    expected[10:30] += 1
-    expected[50:70] += 1
+    expected[10:20] += 1
+    expected[50:60] += 1
     np.testing.assert_array_equal(read_values(output), expected)
 
 
@@ -480,29 +495,32 @@ def test_auto_fragment_length_samples_beyond_coordinate_prefix(tmp_path):
                 record(f"p{tid}-{i}", right, left, 147, -span, tid=tid, mtid=tid),
             ])
     write_bam(bam, reads, (10000, 50000))
-    # A first-100-record implementation sees only 50 bp chr1 fragments.  The
-    # bounded whole-file sampler correctly reflects the much larger chr2 group.
-    assert _coverage.estimate_fragment_length(str(bam), sample=100) == 200
+    # The first records hold only 50 bp chr1 fragments; the sampled median
+    # reflects the much larger chr2 group, so bare -e extends by 200.
+    outputs = {}
+    for name, extend in (("auto", []), ("explicit", ["200"])):
+        outputs[name] = tmp_path / f"{name}.bw"
+        bamCoverage.main(["-b", str(bam), "-o", str(outputs[name]), "-bs", "1",
+                          "-p", "1", "--zoomLevels", "0", "--countUnit", "read",
+                          "--normalizeUsing", "read-count", "--extendReads", *extend])
+    assert outputs["auto"].read_bytes() == outputs["explicit"].read_bytes()
 
 
 def test_strandedness_deduplicates_probe_queries_and_pair_mates(tmp_path):
     single = tmp_path / "single.bam"
     write_bam(single, [record("single", 20, -1, 0, 0)])
-    duplicated = _coverage.infer_strandedness(
-        str(single), [("chr1", 15, 35, 1), ("chr1", 10, 40, 1)])
-    conflicting = _coverage.infer_strandedness(
-        str(single), [("chr1", 15, 35, 1), ("chr1", 10, 40, -1)])
-    assert duplicated["forward"] == 1 and duplicated["total"] == 1
-    assert conflicting["total"] == 0
+    assert inferred_strandedness(
+        tmp_path, single, [("chr1", 15, 35, 1), ("chr1", 10, 40, 1)]) == "forward"
+    # A base annotated on both strands is no evidence.
+    assert inferred_strandedness(
+        tmp_path, single, [("chr1", 15, 35, 1), ("chr1", 10, 40, -1)]) == "none"
 
     paired = tmp_path / "paired.bam"
     write_bam(
         paired,
         [record("pair", 20, 40, 99, 30), record("pair", 40, 20, 147, -30)],
     )
-    result = _coverage.infer_strandedness(
-        str(paired), [("chr1", 0, 100, 1)], require_proper_pair=True)
-    assert result["forward"] == 1 and result["total"] == 1
+    assert inferred_strandedness(tmp_path, paired, [("chr1", 0, 100, 1)]) == "forward"
 
 
 def test_strandedness_strict_pair_mode_ignores_discordant_evidence(tmp_path):
@@ -516,9 +534,8 @@ def test_strandedness_strict_pair_mode_ignores_discordant_evidence(tmp_path):
             record("bad", 100, 80, 129, -30),
         ],
     )
-    result = _coverage.infer_strandedness(
-        str(bam), [("chr1", 0, 150, 1)], require_proper_pair=True)
-    assert result["forward"] == 1 and result["reverse"] == 0
+    # Counting the discordant pair would make the evidence 50 % forward.
+    assert inferred_strandedness(tmp_path, bam, [("chr1", 0, 150, 1)]) == "forward"
 
 
 def test_strandedness_sample_bounds_dense_and_filtered_probes(tmp_path):
@@ -527,15 +544,9 @@ def test_strandedness_sample_bounds_dense_and_filtered_probes(tmp_path):
              for i in range(5000)]
     write_bam(bam, reads)
     probes = [('chr1', 0, 180, 1)] * 30
-    sampled = _coverage.infer_strandedness(str(bam), probes, sample_size=40)
-    assert sampled['total'] == 40
-    assert sampled['sampled_probes'] == 1
-    assert sampled['alignments_examined'] == 40
-    assert sampled['forward_fraction'] == 1
-    filtered = _coverage.infer_strandedness(
-        str(bam), probes, min_mapping_quality=20, sample_size=40)
-    assert filtered['total'] == 0
-    assert filtered['alignments_examined'] <= 40 * 50
+    assert inferred_strandedness(tmp_path, bam, probes) == 'forward'
+    assert inferred_strandedness(
+        tmp_path, bam, probes, '--minMappingQuality', '20') == 'none'
 
 
 def test_strandedness_sample_visits_separated_probes_and_is_reproducible(tmp_path):
@@ -546,33 +557,15 @@ def test_strandedness_sample_visits_separated_probes_and_is_reproducible(tmp_pat
               for i in range(1000)]
     write_bam(bam, reads, (200, 200))
     probes = [('chr1', 0, 100, 1), ('chr2', 0, 100, 1)]
-    result = _coverage.infer_strandedness(str(bam), probes, sample_size=100)
-    assert result['forward'] == result['reverse'] == 50
-    assert result == _coverage.infer_strandedness(str(bam), probes[::-1], sample_size=100)
+    # Half the evidence is antisense: no call, whichever probe comes first.
+    assert inferred_strandedness(tmp_path, bam, probes) == 'none'
+    assert inferred_strandedness(tmp_path, bam, probes[::-1]) == 'none'
 
 
-@pytest.mark.parametrize('reverse_order', [False, True])
-def test_overlap_prefetch_verifies_useful_and_zero_identity_collision(tmp_path, reverse_order):
-    bam, out = tmp_path / 'ambiguous.bam', tmp_path / 'ambiguous.bw'
-    reads = [record('same', 10, 40, 99, 40),
-             record('same', 10, 40, 99, 40, cigar=((3, 5), (0, 5))),
-             record('same', 40, 10, 147, -40)]
-    if reverse_order:
-        reads.reverse()
-    write_bam(bam, reads)
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=1,
-                                  aggregation='count', filter_by_overlap=True,
-                                  whitelist={'chr1': [(10, 11)]}, max_zooms=0)
-    expected = np.zeros(200)
-    expected[10:20] = 1
-    np.testing.assert_array_equal(read_values(out), expected)
-
-
-@pytest.mark.parametrize('halo', [-1, 0, 10000])
 @pytest.mark.parametrize('region_kind', ['whitelist', 'blacklist'])
 @pytest.mark.parametrize('touch_exon', [False, True])
-def test_overlap_spliced_distant_mate_is_exact_for_every_halo(
-    tmp_path, halo, region_kind, touch_exon
+def test_overlap_spliced_distant_mate_is_exact(
+    tmp_path, region_kind, touch_exon
 ):
     bam, out = tmp_path / 'spliced-distant.bam', tmp_path / 'out.bw'
     # Only the separate, distant mate touches the feature. Its intron must
@@ -581,22 +574,15 @@ def test_overlap_spliced_distant_mate_is_exact_for_every_halo(
                     record('pair', 120000, 10, 147, -140010,
                            cigar=((0, 10), (3, 20000), (0, 10)))], (150000,))
     region = (140010, 140020) if touch_exon else (120100, 120110)
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam), str(out), bin_size=1, aggregation='count',
-        filter_by_overlap=True, filter_by_overlap_halo=halo,
-        window_size=2000, threads=2, max_zooms=0,
+        filter_by_overlap=True, threads=2, max_zooms=0,
         **{region_kind: {'chr1': [region]}},
     )
     expected = np.zeros(150000)
     if touch_exon == (region_kind == 'whitelist'):
         expected[10:20] = expected[120000:120010] = expected[140010:140020] = 1
     np.testing.assert_array_equal(read_values(out), expected)
-
-
-@pytest.mark.parametrize('sample_size', [0, 1000001])
-def test_strandedness_rejects_unbounded_sample_size(tmp_path, sample_size):
-    with pytest.raises(ValueError, match='sample_size'):
-        _coverage.infer_strandedness(str(tmp_path / 'unused.bam'), [], sample_size=sample_size)
 
 
 def test_overlap_prefetch_capacity_preserves_exact_fallback(tmp_path):
@@ -606,34 +592,39 @@ def test_overlap_prefetch_capacity_preserves_exact_fallback(tmp_path):
     reads = [record(f'filler-{i}', 10, 90, 99, 90) for i in range(33000)]
     reads += [record('target', 10, 50, 99, 50), record('target', 50, 10, 147, -50)]
     write_bam(bam, reads)
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=1,
-                                  aggregation='count', filter_by_overlap=True,
-                                  whitelist={'chr1': [(10, 11)]}, max_zooms=0)
+    coverage_cli(str(bam), str(out), bin_size=1,
+                 aggregation='count', filter_by_overlap=True,
+                 whitelist={'chr1': [(10, 11)]}, max_zooms=0)
     expected = np.zeros(200)
     expected[10:20] = 33001
     expected[50:60] = 1
     np.testing.assert_array_equal(read_values(out), expected)
 
 
+@pytest.mark.parametrize("group", [None, "G" * 4096], ids=["no-read-group", "long-read-group"])
 @pytest.mark.parametrize("region_kind", ["whitelist", "blacklist"])
-def test_nonprimary_touch_propagates_to_complete_template(tmp_path, region_kind):
+def test_nonprimary_touch_is_independent_of_complete_template(tmp_path, region_kind, group):
+    # The supplementary is judged on its own in both read-group cases.
     bam, output = tmp_path / "supplementary.bam", tmp_path / "out.bw"
     write_bam(
         bam,
         [
-            record("pair", 10, 50, 99, 50),
-            record("pair", 50, 10, 147, -50),
-            record("pair", 100, 50, (99 & ~2) | 2048, 0),
+            record("pair", 10, 50, 99, 50, group=group),
+            record("pair", 50, 10, 147, -50, group=group),
+            record("pair", 100, 50, (99 & ~2) | 2048, 0, group=group),
         ],
+        read_groups=("A", "B") if group is None else ("A", group),
     )
-    _coverage.bam_coverage_bigwig(
+    coverage_cli(
         str(bam), str(output), bin_size=1, aggregation="count",
         filter_mode="deeptools", filter_by_overlap=True, max_zooms=0,
         **{region_kind: {"chr1": [(100, 110)]}},
     )
     expected = np.zeros(200)
     if region_kind == "whitelist":
-        expected[10:20] = expected[50:60] = expected[100:110] = 1
+        expected[100:110] = 1
+    else:
+        expected[10:20] = expected[50:60] = 1
     np.testing.assert_array_equal(read_values(output), expected)
 
 
@@ -692,10 +683,9 @@ def test_skipped_intron_is_not_strandedness_evidence(tmp_path, include_exon, pai
         probes += [('chr1', 10, 20, 1)]
         if paired:
             probes += [('chr1', 140, 150, 1)]
-    result = _coverage.infer_strandedness(str(bam), probes, 0, True)
-    assert result['total'] == int(include_exon)
-    assert result['forward'] == int(include_exon)
-    assert result['reverse'] == 0
+    # Read in the antisense gap alone, the template would call reverse.
+    expected = 'forward' if include_exon else 'none'
+    assert inferred_strandedness(tmp_path, bam, probes) == expected
 
 
 @pytest.fixture
@@ -743,7 +733,10 @@ def test_mixed_cigar_filtered_normalization_matches_oracle_and_upstream(tmp_path
             expected[read.reference_id][b * bin_size:(b + 1) * bin_size] += factor
     plus, upstream = (tmp_path / 'plus.bw', tmp_path / 'original.bw')
     common = ['-b', str(bam), '-bs', str(bin_size), '-p', '1', *filter_args]
-    bamCoverage.main(common + ['-o', str(plus), '--normalizeUsing', metric, '--normalizationDenominator', 'filtered', '--zoomLevels', '0'])
+    # The length filters measure single reads as deepTools does (M+D+=+X):
+    # --edgeGaps deeptools keeps this upstream comparison exact.
+    edge_gaps = ['--edgeGaps', 'deeptools'] if 'FragmentLength' in ' '.join(filter_args) else []
+    bamCoverage.main(common + edge_gaps + ['-o', str(plus), '--normalizeUsing', metric, '--normalizationDenominator', 'filtered', '--zoomLevels', '0'])
     original('bamCoverage', common + ['-o', str(upstream), '--normalizeUsing', 'None' if metric == 'read-count' else metric, '--exactScaling'])
     for tid, oracle in enumerate(expected):
         actual, reference = (read_values(plus, f'chr{tid + 1}'), read_values(upstream, f'chr{tid + 1}'))
@@ -751,11 +744,177 @@ def test_mixed_cigar_filtered_normalization_matches_oracle_and_upstream(tmp_path
         np.testing.assert_allclose(actual, reference, rtol=5.2e-06, atol=1e-06)
 
 
+def _upstream_scenario_bam(path, kind):
+    """Tiny one-chromosome BAMs (3 kb, below upstream's 50 kb sampling window)
+    of plain 30 bp alignments, so no read is longer than any extension."""
+    reads = []
+    if kind == 'single':
+        # Two reads lie wholly inside the blacklist 1000-1200, two cross its edges.
+        starts = [50, 200, 350, 500, 650, 800, 990, 1050, 1100, 1180, 1400, 1700, 2000, 2300]
+        reads = [record(f's{i}', s, -1, 16 if i % 3 else 0, 0, mtid=-1, cigar=((0, 30),)) for i, s in enumerate(starts)]
+    else:
+        # dUTP pairs, unbalanced between transcript strands: six forward
+        # (flags 163/83) and three reverse (99/147) transcripts.
+        tlens = [100] * 7 + [300, 600] if kind == 'long' else [100] * 9
+        for i, tlen in enumerate(tlens):
+            start = 60 + i * 290
+            first, second = (163, 83) if i % 3 else (99, 147)
+            reads += [record(f'p{i}', start, start + tlen - 30, first, tlen, cigar=((0, 30),)),
+                      record(f'p{i}', start + tlen - 30, start, second, -tlen, cigar=((0, 30),))]
+        if kind == 'blackpair':
+            # Read 1 lies wholly inside the blacklist 1000-1200, its mate outside.
+            reads += _pair('b', 1150, 1300)
+        if kind == 'flagged':
+            # Secondary, supplementary and duplicate-flagged alignments.
+            reads += [record('p1', 700, 350, 163 | 256, 100, mapq=0, cigar=((0, 30),)),
+                      record('p2', 1500, 640, 83 | 2048, 0, cigar=((0, 30),)),
+                      record('d0', 60, 130, 99 | 1024, 100, cigar=((0, 30),)),
+                      record('d0', 130, 60, 147 | 1024, -100, cigar=((0, 30),)),
+                      record('d1', 940, 870, 83 | 1024, -100, cigar=((0, 30),))]
+    write_bam(path, reads, (3000,))
+    return reads
+
+
+READ_CPM = ['--countUnit', 'read', '--normalizeUsing', 'CPM', '--normalizationDenominator', 'filtered']
+UPSTREAM_CPM = ['--normalizeUsing', 'CPM', '--exactScaling']
+LONG_PAIR = ['--countUnit', 'read', '--filterMode', 'deeptools', '--normalizeUsing', 'read-count']
+
+
+@pytest.mark.usefixtures('coverage_isolated_config')
+@pytest.mark.parametrize('kind,ours,theirs,ratio', [
+    pytest.param('single', ['--normalizeUsing', 'CPM', '--normalizationDenominator', 'filtered', '-bl', 'BED'], UPSTREAM_CPM + ['-bl', 'BED'], 1, id='filtered_denominator_leaves_out_reads_inside_blacklist'),
+    pytest.param('single', ['--normalizeUsing', 'CPM', '-bl', 'BED'], UPSTREAM_CPM + ['-bl', 'BED'], 12 / 14, id='library_denominator_still_counts_reads_inside_blacklist'),
+    pytest.param('long', LONG_PAIR + ['--extendReads'], None, 1, id='pair_beyond_4x_inferred_length_fills_observed_span'),
+    pytest.param('long', LONG_PAIR + ['--extendReads', '60'], None, 1, id='pair_beyond_4x_given_length_fills_observed_span'),
+    pytest.param('long', LONG_PAIR + ['--extendReads', '60', '--maxFragmentLength', '400'], ['--normalizeUsing', 'None', '--extendReads', '60', '--maxFragmentLength', '400'], 1, id='maxFragmentLength_replaces_pair_limit'),
+    pytest.param('pairs', ['--collapse', '5prime', '--countUnit', 'read', '--strandedness', 'none', '--samFlagInclude', 'READ1,REVERSE', 'READ2,^REVERSE', '--normalizeUsing', 'read-count'], ['--Offset', '1', '--filterRNAstrand', 'forward', '--normalizeUsing', 'None'], 1, id='readme_5prime_recipe_equals_offset_1'),
+    pytest.param('flagged', ['--filterMode', 'deeptools', '--countUnit', 'read', '--normalizeUsing', 'read-count'], ['--normalizeUsing', 'None'], 1, id='deeptools_filter_mode_counts_flagged_alignments'),
+    pytest.param('flagged', ['--filterMode', 'deeptools'] + READ_CPM, UPSTREAM_CPM, 1, id='deeptools_filter_mode_filtered_cpm'),
+    pytest.param('pairs', ['--strandedness', 'reverse', '--filterRNAstrand', 'forward'] + READ_CPM, UPSTREAM_CPM + ['--filterRNAstrand', 'forward'], 1, id='reverse_strandedness_forward_filtered_cpm'),
+    pytest.param('pairs', ['--strandedness', 'reverse', '--filterRNAstrand', 'reverse'] + READ_CPM, UPSTREAM_CPM + ['--filterRNAstrand', 'reverse'], 1, id='reverse_strandedness_reverse_filtered_cpm'),
+    pytest.param('pairs', ['--strandedness', 'reverse', '--filterRNAstrand', 'split'] + READ_CPM, UPSTREAM_CPM, 1, id='reverse_strandedness_split_filtered_cpm'),
+    pytest.param('blackpair', ['--filterMode', 'deeptools', '--extendReads', '100', '-bl', 'BED'] + READ_CPM, None, 1, id='extended_pair_survives_blacklist_mask_and_counts_both_reads'),
+])
+def test_synthetic_scenarios_match_upstream(tmp_path, kind, ours, theirs, ratio):
+    # One function for several upstream scenarios: test_mixed_cigar_filtered_normalization_matches_oracle_and_upstream
+    # is single-end on a fixed BAM and could not hold pairs, blacklists or strand runs.
+    bam, bed = tmp_path / 'reads.bam', tmp_path / 'black.bed'
+    reads = _upstream_scenario_bam(bam, kind)
+    bed.write_bytes(b'chr1\t1000\t1200\n')
+    ours = [str(bed) if a == 'BED' else a for a in ours]
+    common = ['-b', str(bam), '-bs', '1', '-p', '1']
+    bamCoverage.main(common + ours + ['-o', str(tmp_path / 'ours.bw'), '--zoomLevels', '0'])
+    if theirs is None:
+        expected = np.zeros(3000)
+        for forward, reverse in zip(reads[::2], reads[1::2]):
+            expected[forward.reference_start:reverse.reference_end] += 2
+        if kind == 'blackpair':
+            # Every pair reaches an unmasked bin, so each mate counts in CPM.
+            expected[1000:1200] = 0
+            expected *= 1e6 / len(reads)
+        np.testing.assert_allclose(read_values(tmp_path / 'ours.bw'), expected, rtol=1.3e-07, atol=0)
+        return
+    theirs = [str(bed) if a == 'BED' else a for a in theirs]
+    split = 'split' in ours
+    pairs = [('ours.plus.bw', 'forward'), ('ours.minus.bw', 'reverse')] if split else [('ours.bw', None)]
+    for name, strand in pairs:
+        upstream = tmp_path / f'upstream_{strand}.bw'
+        original('bamCoverage', common + theirs + (['--filterRNAstrand', strand] if strand else []) + ['-o', str(upstream)])
+        # Upstream leaves blacklisted bases without data; bamCoverageR writes 0 there.
+        actual, reference = read_values(tmp_path / name), np.nan_to_num(read_values(upstream))
+        assert reference.any()
+        np.testing.assert_allclose(actual, reference * ratio, rtol=5.2e-06, atol=1e-06, err_msg=name)
+
+
+def _pair(name, left, right, tlen=None, length=30):
+    tlen = tlen or right + length - left
+    return [record(name, left, right, 99, tlen, cigar=((0, length),)),
+            record(name, right, left, 147, -tlen, cigar=((0, length),))]
+
+
+SPLICED = ((0, 30), (3, 100), (0, 30))
+BL = [(1000, 1200)]
+DOVETAIL = [record('d', 30, 40, 147, -30, cigar=((0, 20),)), record('d', 40, 30, 99, 30, cigar=((0, 20),))]
+
+
+@pytest.mark.usefixtures('coverage_isolated_config')
+@pytest.mark.parametrize('reads,options,black,white,counted,probe', [
+    pytest.param([record('s', 1150, -1, 0, 0, mtid=-1, cigar=SPLICED)], [], BL, None, 1, None, id='spliced_read_with_one_block_outside_blacklist_counts'),
+    pytest.param([record('a', 1170, -1, 0, 0, mtid=-1, cigar=((0, 30),)), record('b', 1171, -1, 0, 0, mtid=-1, cigar=((0, 30),))], [], BL, None, 1, None, id='read_ending_at_blacklist_end_left_out_one_base_beyond_counts'),
+    pytest.param([record('a', 1085, -1, 0, 0, mtid=-1, cigar=((0, 30),))], [], [(1000, 1100), (1100, 1200)], None, 0, None, id='read_covered_by_adjacent_blacklist_intervals_left_out'),
+    pytest.param([record('a', 500, -1, 0, 0, mtid=-1, cigar=((0, 30),)), record('b', 1090, -1, 0, 0, mtid=-1, cigar=((0, 30),))], [], None, [(1000, 1100), (2400, 2600)], 1, None, id='read_outside_whitelist_left_out_partly_inside_counts'),
+    pytest.param([record('a', 1150, -1, 0, 0, mtid=-1, cigar=((0, 30),))], ['--extendReads', '100'], BL, None, 0, (1220, 0), id='read_inside_blacklist_left_out_although_extension_leaves_it'),
+    pytest.param(_pair('a', 1150, 1300), ['--extendReads', '100'], BL, None, 2, (1250, 2), id='read_unit_pair_survives_blacklist_mask_both_mates_fill'),
+    pytest.param(_pair('a', 1150, 1300), ['--countUnit', 'fragment', '--extendReads', '100'], BL, None, 1, (1250, 1), id='fragment_reaching_out_of_blacklist_counts_once_cropped'),
+    pytest.param([record('a', 1150, -1, 0, 0, mtid=-1, cigar=((0, 30),))], ['--countUnit', 'fragment', '--extendReads', '100'], BL, None, 0, (1220, 0), id='fragment_unit_single_read_inside_blacklist_left_out_although_extension_leaves_it'),
+    pytest.param([record('a', 900, -1, 0, 0, mtid=-1, cigar=((0, 30),))], ['--extendReads', '150'], None, [(1000, 1100), (2400, 2600)], 0, (1040, 0), id='read_outside_whitelist_left_out_although_extension_reaches_it'),
+    pytest.param(_pair('a', 1100, 1300) + _pair('b', 1020, 1150), ['--countUnit', 'fragment'], BL, None, 1, None, id='fragment_with_one_mate_outside_counts_once_inside_left_out'),
+    pytest.param(_pair('a', 1070, 1200), ['--countUnit', 'fragment'], [(1000, 1100), (1200, 1300)], None, 0, None, id='fragment_mates_inside_blacklist_left_out'),
+    pytest.param(_pair('a', 1070, 1200), ['--countUnit', 'fragment', '--extendReads'], [(1000, 1100), (1200, 1300)], None, 1, None, id='filled_fragment_leaving_blacklist_counts'),
+    pytest.param(_pair('a', 1170, 1250), ['--countUnit', 'fragment', '--collapse', '5prime', '--strandedness', 'forward'], BL, None, 0, None, id='collapsed_position_in_blacklist_left_out'),
+    pytest.param([record('a', 1190, -1, 0, 0, mtid=-1, cigar=((0, 30),))], ['--filterByOverlap'], BL, None, 0, None, id='filter_by_overlap_drops_touching_read'),
+    pytest.param(_pair('a', 1150, 1350), ['--filterByOverlap', '--extendReads', '100'], BL, None, 0, ((1160, 0), (1300, 0)), id='overlap_drops_pair_with_touching_mate_in_read_unit'),
+    pytest.param(_pair('a', 1150, 1350), ['--countUnit', 'fragment', '--extendReads', '100', '--filterByOverlap'], BL, None, 0, ((1160, 0), (1300, 0)), id='overlap_drops_pair_with_touching_mate_in_fragment_unit'),
+    pytest.param(_pair('a', 1050, 1250), ['--filterByOverlap'], None, [(1100, 1200), (2400, 2600)], 0, ((1060, 0), (1260, 0)), id='overlap_intron_whitelist_ignores_gap_without_sequenced_base'),
+    pytest.param(_pair('a', 1150, 1350), ['--filterByOverlap'], None, [(1100, 1200), (2400, 2600)], 2, ((1160, 1), (1360, 1)), id='overlap_intron_whitelist_keeps_whole_pair_with_mate_in_intron'),
+    pytest.param(_pair('a', 1150, 1350), ['--filterByOverlap', '--strandedness', 'forward', '--featureTouchStrand', 'antisense'], [(1000, 1200, '-')], None, 0, ((1160, 0), (1360, 0)), id='overlap_antisense_blacklist_drops_both_mates'),
+    pytest.param(_pair('a', 1150, 1350), ['--filterByOverlap', '--strandedness', 'forward', '--featureTouchStrand', 'sense'], [(1000, 1200, '-')], None, 2, ((1160, 1), (1360, 1)), id='overlap_opposite_strand_blacklist_keeps_both_mates'),
+    pytest.param([record('a', 1150, -1, 0, 0, mtid=-1, cigar=((0, 30),)), record('b', 1190, -1, 0, 0, mtid=-1, cigar=((0, 30),))], [], BL, None, 1, ((1160, 0), (1210, 1)), id='without_overlap_flag_blacklist_masks_touching_read'),
+    # Extension length does not limit a proper pair. With overlap filtering
+    # the whitelist touches only the first mate, so both placements fill the gap.
+    pytest.param(_pair('p', 10, 110, length=10), ['--filterByOverlap', '--extendReads', '26'], None, [(10, 20), (2400, 2600)], 2, ((25, 2), (105, 2)), id='overlap_keeps_proper_pair_beyond_four_times_extension'),
+    pytest.param(_pair('p', 10, 110, length=10), ['--filterByOverlap', '--extendReads', '20', '--maxFragmentLength', '200'], None, [(10, 20), (2400, 2600)], 2, ((25, 2), (105, 2)), id='overlap_pair_within_max_fragment_length_kept_together'),
+    pytest.param([record('p', 10, 110, 97, 110), record('p', 110, 10, 145, -110)], ['--filterByOverlap'], None, [(10, 20), (2400, 2600)], 1, ((15, 1), (115, 0)), id='overlap_proper_bit_clear_judged_per_mate'),
+    pytest.param([record('p', 10, 110, 67, 110), record('p', 110, 10, 131, -110)], ['--filterByOverlap'], None, [(10, 20), (2400, 2600)], 1, ((15, 1), (115, 0)), id='overlap_ff_pair_judged_per_mate'),
+    # Dovetail: the reverse mate ends at 50 and the forward mate starts at 40.
+    # Only [40,50) was sequenced; neither adapter overhang can admit a fragment.
+    pytest.param(DOVETAIL, ['--countUnit', 'fragment'], None, [(32, 33), (2400, 2600)], 0, ((32, 0), (40, 0)), id='dovetailed_fragment_ignores_whitelist_touching_only_adapter'),
+    pytest.param(DOVETAIL, ['--countUnit', 'fragment', '--extendReads', '40'], None, [(32, 33), (2400, 2600)], 0, ((32, 0), (40, 0)), id='extended_dovetailed_fragment_ignores_whitelist_touching_only_adapter'),
+    pytest.param(DOVETAIL, ['--countUnit', 'fragment'], None, [(42, 43), (2400, 2600)], 1, ((32, 0), (40, 0), (42, 1)), id='dovetailed_fragment_kept_by_whitelist_inside_clipped_span'),
+    pytest.param(DOVETAIL, ['--countUnit', 'fragment', '--extendReads', '40'], None, [(42, 43), (2400, 2600)], 1, ((32, 0), (40, 0), (42, 1)), id='extended_dovetailed_fragment_kept_by_whitelist_inside_clipped_span'),
+    pytest.param([record('d', 80, 100, 147, -70, cigar=((0, 50),)), record('d', 100, 80, 99, 70, cigar=((0, 50),))], ['--countUnit', 'fragment'], [(100, 150)], None, 0, ((90, 0), (120, 0)), id='dovetailed_fragment_wholly_masked_after_adapter_clipping'),
+    # Read unit, --extendReads --skipIntrons: neither mate's completed shape puts a base
+    # inside the whitelist, so the filtered count leaves both out.
+    pytest.param([record('p', 10, 20, 99, 40, cigar=((0, 5), (3, 20), (0, 5))), record('p', 20, 10, 147, -40, cigar=((0, 5), (3, 20), (0, 5)))], ['--extendReads', '40', '--skipIntrons'], None, [(20, 25), (35, 40), (2400, 2600)], 0, ((22, 0), (37, 0)), id='read_unit_completed_shape_outside_whitelist_left_out'),
+    # Read-unit collapse emits only the position of a read the mask kept.
+    pytest.param([record('s', 10, -1, 0, 0, mtid=-1, cigar=((0, 10), (3, 80), (0, 10)))], ['--collapse', 'center'], None, [(60, 61), (2400, 2600)], 0, (60, 0), id='read_unit_collapse_of_read_outside_whitelist_left_out'),
+    pytest.param([record('s', 100, -1, 0, 0, mtid=-1, cigar=((0, 10), (3, 80), (0, 10)))], ['--collapse', 'center'], [(100, 110), (190, 200)], None, 0, (150, 0), id='read_unit_collapse_of_read_inside_blacklist_left_out'),
+    # Only the supplementary touches the whitelist. Neither primary mate nor
+    # the mate-unmapped read sharing its QNAME inherits that overlap.
+    pytest.param(_pair('t', 10, 50, tlen=50, length=10) + [record('t', 100, 50, 99 | 2048, 50), record('t', 50, 50, 73, 0)], ['--filterMode', 'deeptools', '--filterByOverlap'], None, [(100, 110), (2400, 2600)], 1, ((15, 0), (55, 0), (105, 1)), id='only_touching_supplementary_reaches_whitelist'),
+])
+def test_filtered_denominator_counts_units_that_reach_the_track(tmp_path, reads, options, black, white, counted, probe):
+    # The filtered denominator counts a read or fragment only if it puts at least
+    # one base on the track after the blacklist and whitelist masks. A control
+    # pair at 2500 gives 1e6 / D wherever it alone covers the track.
+    bam, out = tmp_path / 'reads.bam', tmp_path / 'out.bw'
+    write_bam(bam, reads + _pair('control', 2500, 2570), (3000,))
+    args = ['-b', str(bam), '-o', str(out), '-bs', '1', '--normalizeUsing', 'CPM',
+            '--normalizationDenominator', 'filtered', '--countUnit', 'read', *options]
+    for flag, regions in (('-bl', black), ('-wl', white)):
+        if regions:
+            path = tmp_path / f'{flag[1:]}.bed'
+            path.write_text(''.join('\t'.join(['chr1', str(r[0]), str(r[1])] + (['.', '0', r[2]] if len(r) > 2 else [])) + '\n' for r in regions))
+            args += [flag, str(path)]
+    bamCoverage.main(args)
+    fragments = 'fragment' in options
+    units = 1 if fragments else 2  # the control pair in its unit
+    depth = 2 if '--extendReads' in options and not fragments else 1  # both mates cover the fragment
+    values = read_values(out)
+    assert np.nanmax(values[2400:2700]) == pytest.approx(depth * 1e6 / (units + counted), rel=1e-6)
+    probes = [probe] if probe and isinstance(probe[0], int) else probe or []
+    for position, units_there in probes:  # track depth at bases only the case's units reach
+        assert values[position] == pytest.approx(units_there * 1e6 / (units + counted), rel=1e-6, abs=1e-9), position
+
+
 def _paired_split_bin_oracle(tmp_path, metric, touch_mode, extend, count_unit):
     """Counting fragments, each retained fragment counts once per bin over the
     union of its retained mates' blocks (once over its span with -e), and the
     filtered CPM/RPKM denominator counts fragments. Counting reads, each
-    retained mate counts (with -e, each over the fragment span)."""
+    retained mate counts (with -e, each over the fragment span). Each split
+    output divides by its own strand's filtered count. Mask admission uses
+    the observed span of a proper pair and the aligned blocks of a lone
+    mate. The filtered count requires a completed placement in a kept bin."""
     fragments = count_unit == 'fragment'
     length, bin_size = (997, 13)
     bam, plus, minus = (tmp_path / name for name in ('pairs.bam', 'plus.bw', 'minus.bw'))
@@ -765,8 +924,8 @@ def _paired_split_bin_oracle(tmp_path, metric, touch_mode, extend, count_unit):
     for i, start in enumerate(range(10, 900, 30)):
         flags = (99, 147) if i % 2 == 0 else (163, 83)
         pair = [record(f'pair{i}', start, start + 60, flags[0], 80, mapq=20 if i % 3 == 0 else 60, cigar=((0, 10), (3, 30), (0, 10))), record(f'pair{i}', start + 60, start, flags[1] | (1024 if i % 7 == 0 else 0), -80, cigar=((0, 20),))]
-        pairs.append((1 if i % 2 == 0 else -1, start, pair))
-    write_bam(bam, [read for _, _, pair in pairs for read in pair], (length,))
+        pairs.append((start, pair))
+    write_bam(bam, [read for _, pair in pairs for read in pair], (length,))
 
     def touches(reads, features, strand):
         for read in reads:
@@ -777,20 +936,42 @@ def _paired_split_bin_oracle(tmp_path, metric, touch_mode, extend, count_unit):
                         return True
         return False
     widths = np.array([min(bin_size, length - b) for b in range(0, length, bin_size)])
+    # Masking: a bin is kept when it overlaps the whitelist and no blacklist interval.
+    unmasked = [touch_mode != 'mask' or (
+        any(first < b * bin_size + width and b * bin_size < last for first, last, _ in white) and
+        not any(first < b * bin_size + width and b * bin_size < last for first, last, _ in black))
+        for b, width in enumerate(widths)]
+
+    def reaches(blocks):
+        """The blocks put at least one base in a kept bin."""
+        return any(unmasked[b] and first < b * bin_size + width and b * bin_size < last
+                   for first, last in blocks for b, width in enumerate(widths))
     expected = np.zeros((2, len(widths)))
     read_count = metric not in ('coverage-mean', 'coverage-sum')
-    denominator = 0
-    for strand, start, pair in pairs:
-        retained = [r for r in pair if r.mapping_quality >= 30 and (not r.flag & 1024)]
-        if touch_mode != 'mask' and (not touches(retained, white, strand) or touches(retained, black, strand)):
+    denominator = np.zeros(2)
+    for start, pair in pairs:
+        retained = [r for r in pair if r.mapping_quality >= 30 and not r.is_duplicate]
+        if not retained:
             continue
-        if fragments:
-            denominator += bool(retained)
-            units = [[(start, start + 80)] if extend else [b for r in retained for b in r.get_blocks()]] * bool(retained)
-        else:
-            denominator += len(retained)
-            units = [[(start, start + 80)]] * len(retained) if extend else [r.get_blocks() for r in retained]
+        read = retained[0]
+        strand = -1 if read.is_reverse != read.is_read2 else 1
+        span = [(start, start + 80)]
+        by_read = [r.get_blocks() for r in retained]
+        observed = span if len(retained) == 2 else by_read[0]
+        if touch_mode == 'mask':
+            if not reaches(observed):
+                continue
+        elif not touches(retained, white, strand) or touches(retained, black, strand):
+            continue
         stream = 0 if strand == 1 else 1
+        if extend:
+            units = [span] * (1 if fragments else len(retained))
+        elif fragments:
+            units = [[block for blocks in by_read for block in blocks]]
+        else:
+            units = by_read
+        # The filtered count takes the units that put a base on the track.
+        denominator[stream] += sum(map(reaches, units))
         for blocks in units:
             for b, width in enumerate(widths):
                 begin, end = (b * bin_size, b * bin_size + width)
@@ -806,16 +987,16 @@ def _paired_split_bin_oracle(tmp_path, metric, touch_mode, extend, count_unit):
     if metric == 'coverage-mean':
         expected /= widths
     elif metric == 'CPM':
-        expected *= 1000000.0 / denominator
+        expected *= 1000000.0 / denominator[:, None]
     elif metric == 'RPKM':
-        expected *= 1000000000.0 / denominator / widths
+        expected *= 1000000000.0 / denominator[:, None] / widths
     elif metric == 'BPM':
         expected *= 1000000.0 / expected.sum()
     expected[0] *= 3
     expected[1] *= -6
     normalization = metric.lower() if metric in ('CPM', 'RPKM', 'BPM') else 'none'
     aggregation = 'count' if read_count else 'mean' if metric == 'coverage-mean' else 'sum'
-    _coverage.bam_coverage_bigwig(str(bam), str(plus), str(minus), bin_size=bin_size, aggregation=aggregation, min_mapping_quality=30, ignore_duplicates=True, strandedness='forward', filter_rna_strand='split', whitelist={'chr1': white}, blacklist={'chr1': black}, filter_by_overlap=touch_mode != 'mask', feature_touch_strand='ignore' if touch_mode == 'mask' else touch_mode, normalization=normalization, normalization_denominator='filtered', scale_factor=3, scale_factor_minus=-2, extend_reads=100 if extend else 0, threads=3, window_size=7, filter_by_overlap_halo=0, max_zooms=0, count_unit=count_unit)
+    coverage_cli(str(bam), str(plus), str(minus), bin_size=bin_size, aggregation=aggregation, min_mapping_quality=30, ignore_duplicates=True, strandedness='forward', filter_rna_strand='split', whitelist={'chr1': white}, blacklist={'chr1': black}, filter_by_overlap=touch_mode != 'mask', feature_touch_strand='ignore' if touch_mode == 'mask' else touch_mode, normalization=normalization, normalization_denominator='filtered', scale_factor=3, scale_factor_minus=-2, extend_reads=100 if extend else 0, threads=3, max_zooms=0, count_unit=count_unit)
     for output, oracle in zip((plus, minus), expected):
         np.testing.assert_allclose(read_values(output), np.repeat(oracle, widths), rtol=1.4e-07, atol=0)
 
@@ -841,8 +1022,7 @@ def test_read_mode_paired_split_metrics_count_each_mate(tmp_path, metric, touch_
 @pytest.mark.parametrize('metric', ['count', 'mean', 'sum', 'cpm', 'rpkm'])
 @pytest.mark.parametrize('strand', ['forward', 'reverse'])
 @pytest.mark.parametrize('touch', ['ignore', 'sense', 'antisense'])
-@pytest.mark.parametrize('window', [1, 29])
-def test_overlap_union_cigar_strand_filters_and_normalizations(tmp_path, metric, strand, touch, window):
+def test_overlap_union_cigar_strand_filters_and_normalizations(tmp_path, metric, strand, touch):
     bam, output = (tmp_path / 'reads.bam', tmp_path / 'plus.bw')
     reads = []
     for i in range(18):
@@ -869,7 +1049,7 @@ def test_overlap_union_cigar_strand_filters_and_normalizations(tmp_path, metric,
     kept = [r for pair in by_name.values() if any((touching(x, whitelist) for x in pair)) and (not any((touching(x, blacklist) for x in pair))) for r in pair]
     assert kept
     normalized = metric in ['cpm', 'rpkm']
-    _coverage.bam_coverage_bigwig(str(bam), str(output), bin_size=7, aggregation='count' if normalized else metric, min_mapping_quality=30, ignore_duplicates=True, strandedness=strand, filter_by_overlap=True, feature_touch_strand=touch, whitelist={'chr1': whitelist}, blacklist={'chr1': blacklist}, window_size=window * 7, threads=2, normalization=metric if normalized else 'none', normalization_denominator='filtered')
+    coverage_cli(str(bam), str(output), bin_size=7, aggregation='count' if normalized else metric, min_mapping_quality=30, ignore_duplicates=True, strandedness=strand, filter_by_overlap=True, feature_touch_strand=touch, whitelist={'chr1': whitelist}, blacklist={'chr1': blacklist}, threads=2, normalization=metric if normalized else 'none', normalization_denominator='filtered')
     bins = np.zeros(math.ceil(401 / 7))
     for r in kept:
         if metric in ['count', 'cpm', 'rpkm']:
@@ -891,17 +1071,16 @@ def test_overlap_union_cigar_strand_filters_and_normalizations(tmp_path, metric,
 
 @pytest.mark.parametrize('region_kind', ['whitelist', 'blacklist'])
 @pytest.mark.parametrize('normalization', ['none', 'cpm'])
-def test_e07_supplementary_read_uses_primary_mates_overlap(tmp_path, region_kind, normalization):
+def test_e07_supplementary_read_does_not_inherit_primary_mates_overlap(tmp_path, region_kind, normalization):
     bam, output = (tmp_path / 'reads.bam', tmp_path / 'out.bw')
     write_bam(bam, [record('pair', 10, 50, 99, 50), record('pair', 50, 10, 147, -50), record('pair', 100, 50, 99 & ~2 | 2048, 0), record('control', 160, -1, 0, 0)])
-    _coverage.bam_coverage_bigwig(str(bam), str(output), bin_size=1, aggregation='count', filter_mode='deeptools', filter_by_overlap=True, normalization=normalization, normalization_denominator='filtered', **{region_kind: {'chr1': [(50, 60)]}})
+    coverage_cli(str(bam), str(output), bin_size=1, aggregation='count', filter_mode='deeptools', filter_by_overlap=True, normalization=normalization, normalization_denominator='filtered', **{region_kind: {'chr1': [(50, 60)]}})
     expected = np.zeros(200)
     if region_kind == 'whitelist':
-        expected[10:20] = expected[50:60] = expected[100:110] = 1
-        kept = 3
+        expected[10:20] = expected[50:60] = 1
     else:
-        expected[160:170] = 1
-        kept = 1
+        expected[100:110] = expected[160:170] = 1
+    kept = 2
     if normalization == 'cpm':
         expected *= 1000000.0 / kept
     np.testing.assert_allclose(read_values(output), expected, rtol=2e-07)
@@ -984,19 +1163,33 @@ def test_p03_filtered_denominator_counts_region_filtered_reads(tmp_path, region_
 
 
 @pytest.mark.parametrize('threads', [1, 2])
-def test_p04_long_pair_placement_survives_production_window_boundary(tmp_path, threads):
+@pytest.mark.parametrize('reverse_start,reverse_length,tlen', [
+    pytest.param(1079990, 10, 50000, id='inward'),
+    pytest.param(1029990, 50010, -50010, id='dovetail-with-outer-tlen'),
+    pytest.param(1029990, 50010, 0, id='dovetail-with-zero-tlen'),
+])
+def test_p04_long_pair_placement_survives_production_window_boundary(
+    tmp_path, threads, reverse_start, reverse_length, tlen
+):
     bam = tmp_path / 'long.bam'
-    make_bam(bam, [(0, 1030000, 99, 60, 50000, 1079990, [(0, 10)]), (0, 1079990, 147, 60, -50000, 1030000, [(0, 10)])], lengths=(1200000,))
-    observed = []
-    for maximum in (None, 100000):
-        output = tmp_path / f'maximum-{maximum}.bw'
+    start = 1030000
+    records = [(0, start, 99, 60, tlen, reverse_start, [(0, 10)]),
+               (0, reverse_start, 147, 60, -tlen, start, [(0, reverse_length)])]
+    make_bam(bam, sorted(records, key=lambda read: read[1]), lengths=(1200000,))
+    # Both observed fragments run from 1,030,000 to 1,080,000, including the
+    # dovetail after adapter clipping. A short -e leaves that span intact.
+    cases = [
+        ([], 2), (['--maxFragmentLength', '100000'], 2),
+        (['--maxFragmentLength', '50000'], 2), (['--maxFragmentLength', '49999'], 0),
+        (['--minFragmentLength', '50000'], 2), (['--minFragmentLength', '50001'], 0),
+    ]
+    for index, (options, depth) in enumerate(cases):
+        output = tmp_path / f'out-{index}.bw'
         args = ['-b', str(bam), '-o', str(output), '--binSize', '10', '-p', str(threads), '--extendReads', '100', '--countUnit', 'read', '--normalizeUsing', 'read-count']
-        if maximum is not None:
-            args += ['--maxFragmentLength', str(maximum)]
-        bamCoverage.main(args)
+        bamCoverage.main(args + options)
         with pyBigWig.open(str(output)) as bw:
-            observed.append(bw.values('chr1', 1060000, 1060010))
-    np.testing.assert_array_equal(observed, np.full((2, 10), 2.0))
+            np.testing.assert_array_equal(bw.values('chr1', 1060000, 1060010),
+                                          np.full(10, depth), err_msg=str(options))
 
 
 @pytest.mark.parametrize('metric', ['coverage-mean', 'coverage-sum', 'read-count', 'CPM', 'RPKM', 'BPM'])
@@ -1073,107 +1266,90 @@ def _mate_matrix_bam(path):
     write_bam(path, reads, (40000, 12000))
 
 
-_REGIONS = {'chr1': [(100, 400), (2000, 2600), (20500, 22000), (30000, 30005)],
-            'chr2': [(0, 3000)]}
-_MATE_OPTIONS = {
-    'collapse-5prime': dict(collapse='5prime'),
-    'collapse-3prime': dict(collapse='3prime'),
-    'collapse-center': dict(collapse='center'),
-    'extend': dict(extend_reads=50),
-    'split': dict(collapse='5prime', strandedness='forward', filter_rna_strand='split'),
-    'whitelist': dict(aggregation='count', filter_by_overlap=True, whitelist=_REGIONS),
-    'blacklist-collapse': dict(collapse='5prime', filter_by_overlap=True, blacklist=_REGIONS),
-    'filtered-denominator': dict(aggregation='count', normalization='cpm',
-                                 normalization_denominator='filtered',
-                                 filter_by_overlap=True, whitelist=_REGIONS),
-    'nonprimary': dict(filter_mode='deeptools', extend_reads=30,
-                       filter_by_overlap=True, whitelist=_REGIONS),
-}
-
-
-def _budget_run(bam, out, options, budget=None):
-    paths = [out.with_suffix('.fwd.bedgraph'), out.with_suffix('.rev.bedgraph')]
-    _coverage.bam_coverage_bigwig(
-        str(bam), str(paths[0]), out_path_reverse=str(paths[1]), out_format='bedgraph',
-        bin_size=10, window_size=500, mate_budget=budget, **options)
-    return [p.read_bytes() for p in paths if p.exists()]
-
-
-@pytest.mark.parametrize('threads', [1, 4])
-@pytest.mark.parametrize('option', sorted(_MATE_OPTIONS))
-def test_tiny_mate_budgets_are_byte_identical(tmp_path, option, threads):
+def test_spill_scratch_lives_in_the_temporary_folder_and_is_removed(tmp_path):
+    # Any scratch the run writes goes to the system temporary folder, and no
+    # file is left there after the run.
+    import os
+    import subprocess
+    import sys
     bam = tmp_path / 'matrix.bam'
     _mate_matrix_bam(bam)
-    options = dict(_MATE_OPTIONS[option], threads=threads, count_unit='fragment')
-    expected = _budget_run(bam, tmp_path / 'default', options)
-    assert expected[0]
-    for entries in (1, 4):
-        budget = {'entries': entries}
-        assert _budget_run(bam, tmp_path / f'tiny{entries}', options, budget) == expected
-        assert 0 < budget['peak_batch_entries'] <= entries
-        assert budget['peak_cache_entries'] <= entries
+    scratch = tmp_path / 'tmp'
+    scratch.mkdir()
+    env = dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch))
+    done = subprocess.run(
+        [sys.executable, '-m', 'deeptoolsr.bamCoverage', '-b', str(bam),
+         '-o', str(tmp_path / 'out.bw'), '-bs', '7', '-p', '4', '--countUnit', 'fragment',
+         '--extendReads', '80'],
+        capture_output=True, timeout=600, env=env)
+    assert done.returncode == 0, done.stderr.decode(errors='replace')
+    assert (tmp_path / 'out.bw').stat().st_size > 0
+    assert list(scratch.iterdir()) == []
 
 
-def _deep_pileup_bam(path, pairs):
+def test_parallel_tiles_own_starts_and_join_mates_across_boundaries(tmp_path):
+    tile = 1 << 18
+    bam = tmp_path / 'boundaries.bam'
+    reads = [
+        record('pair', tile - 4, tile + 3, 99, 28, group='A'),
+        record('pair', tile + 3, tile - 4, 147, -28, group='A'),
+        record('pair', tile - 4, tile + 3, 99, 28, group='B', mapq=0),
+        record('pair', tile + 3, tile - 4, 147, -28, group='B'),
+        record('long', 35, 3 * tile + 5, 99, 0,
+               cigar=((0, 8), (3, 3 * tile), (0, 9))),
+        record('long', 3 * tile + 5, 35, 147, 0),
+        record('cross', 72, 22, 97, 0, mtid=1),
+        record('cross', 22, 72, 145, 0, tid=1),
+        record('local', 100, 120, 99, 42),
+        record('local', 120, 100, 147, -42),
+    ]
+    write_bam(bam, reads, (4 * tile + 100, tile + 20))
+    outputs = []
+    for threads in (1, 2, 4, 8):
+        plus = tmp_path / 'plus.bw'
+        minus = tmp_path / 'minus.bw'
+        coverage_cli(
+            str(bam), str(plus), str(minus), bin_size=1, aggregation='count',
+            count_unit='fragment', normalization='cpm', normalization_denominator='library',
+            min_mapping_quality=20, extend_reads=80, skip_introns=True,
+            strandedness='forward', filter_rna_strand='split', max_zooms=0, threads=threads)
+        outputs.append((plus.read_bytes(), minus.read_bytes()))
+    assert outputs[1:] == outputs[:1] * 3
+
+
+def test_many_references_give_the_same_file_for_every_worker_count(tmp_path):
+    references = 70
     reads = []
-    for i in range(pairs):
-        reads += [record(f'p{i}', 1000, 1100, 99, 110), record(f'p{i}', 1100, 1000, 147, -110)]
-    write_bam(path, reads, (5000,))
+    for tid in range(references):
+        for i in range(6):
+            start = 10 + 37 * i + tid
+            reads += [record(f'p{i}', start, start + 15, 99, 40, tid=tid, mtid=tid),
+                      record(f'p{i}', start + 15, start, 147, -40, tid=tid, mtid=tid)]
+    bam = tmp_path / 'many.bam'
+    write_bam(bam, reads, (400,) * references)
+    outputs = []
+    for threads in (1, 2, 4, 8):
+        output = tmp_path / f'many{threads}.bw'
+        coverage_cli(bam, output, bin_size=1, aggregation='count',
+                     count_unit='fragment', threads=threads, max_zooms=0, in_child=True)
+        outputs.append(output.read_bytes())
+    assert outputs[1:] == outputs[:1] * 3
 
 
-def test_deep_pileup_collapse_is_linear_and_memory_bounded(tmp_path):
-    """More pairs than the mate cache holds once stalled per-read queries."""
-    import time
-    bam, out = tmp_path / 'deep.bam', tmp_path / 'deep.bw'
-    _deep_pileup_bam(bam, 80000)
-    budget = {}
-    started = time.monotonic()
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=1, collapse='5prime',
-                                  threads=4, max_zooms=0, mate_budget=budget,
-                                  count_unit='fragment')
-    assert time.monotonic() - started < 30
-    expected = np.zeros(5000)
-    expected[1000] = 80000
-    np.testing.assert_array_equal(read_values(out), expected)
-    assert budget['peak_cache_entries'] <= 32768
-    assert budget['peak_cache_bytes'] <= 8 << 20
-    assert 0 < budget['peak_batch_entries'] <= 16384
-    assert budget['peak_batch_bytes'] <= 4 << 20
+# A 200-Mb CIGAR operation cannot be written to CRAM.
+@pytest.mark.parametrize("every_alignment_format", ["bam"], indirect=True)
+def test_tile_differences_accumulate_past_int32(tmp_path):
+    bam, output = tmp_path / 'wide.bam', tmp_path / 'wide.bw'
+    reads = [record(f'wide-{i}', 0, -1, 0, 0, mtid=-1, cigar=()) for i in range(6)]
+    for read in reads:
+        read.cigartuples = [(0, 200_000_000), (0, 200_000_000)]
+    write_bam(bam, reads, (450_000_000,))
 
-
-def test_deep_pileup_batch_flushes_repeatedly_within_one_window(tmp_path):
-    bam, out = tmp_path / 'deep.bam', tmp_path / 'deep.bw'
-    _deep_pileup_bam(bam, 6000)
-    budget = {'entries': 256, 'bytes': 64 << 10}
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=1, extend_reads=50,
-                                  threads=4, max_zooms=0, mate_budget=budget,
-                                  count_unit='fragment')
-    expected = np.zeros(5000)
-    expected[1000:1110] = 6000
-    np.testing.assert_array_equal(read_values(out), expected)
-    # Over 5000 deferred fragments through a 256-entry batch: many flushes.
-    assert budget['peak_batch_entries'] <= 256
-    assert budget['peak_batch_bytes'] <= 64 << 10
-    assert budget['peak_cache_entries'] <= 256
-
-
-@pytest.mark.parametrize('entries', [None, 64])
-def test_mates_in_a_deep_pileup_on_another_chromosome(tmp_path, entries):
-    bam, out = tmp_path / 'interchrom.bam', tmp_path / 'interchrom.bw'
-    reads = []
-    for i in range(6000):
-        reads += [record(f'p{i}', 10 * i, 1000, 97, 0, mtid=1),
-                  record(f'p{i}', 1000, 10 * i, 145, 0, tid=1, mtid=0)]
-    write_bam(bam, reads, (60000, 5000))
-    budget = {} if entries is None else {'entries': entries}
-    _coverage.bam_coverage_bigwig(str(bam), str(out), bin_size=10, aggregation='count',
-                                  filter_by_overlap=True, whitelist={'chr2': [(1000, 1001)]},
-                                  threads=4, max_zooms=0, mate_budget=budget)
-    np.testing.assert_array_equal(read_values(out, 'chr1'), np.ones(60000))
-    expected = np.zeros(5000)
-    expected[1000:1010] = 6000
-    np.testing.assert_array_equal(read_values(out, 'chr2'), expected)
-    assert 0 < budget['peak_batch_entries'] <= (entries or 16384)
+    coverage_cli(str(bam), str(output), bin_size=400_000_000,
+                 aggregation='sum', threads=2, max_zooms=0)
+    with pyBigWig.open(str(output)) as track:
+        assert track.intervals('chr1') == ((0, 400_000_000, 2_400_000_000.0),
+                                           (400_000_000, 450_000_000, 0.0))
 
 
 def _clipped_pair_reads(only=None):
@@ -1212,25 +1388,22 @@ def _aligned_end(pos, cigar):
 
 
 def _expected_clipped(collapse, strandedness, rna_filter, extend, only=None, fragments=True):
-    """Independent oracle: a proper pair is [forward start, reverse end), once.
-
-    'outward' is dovetailed (its reverse mate starts left of its forward mate
-    and overlaps it). Counting fragments, it is one fragment spanning its
-    leftmost to rightmost aligned base, oriented like its forward mate;
-    counting reads, each mate is its own alignment.
-    """
+    """Use observed ends for complete pairs and inferred ends for lone mates."""
     out = [np.zeros(300), np.zeros(300)]
-    for name, (fpos, fcig, fflag), (rpos, rcig, rflag), tlen, (fq, rq) in _clipped_pair_reads(only):
-        mates = [(fpos, fcig, fflag, fq >= 10), (rpos, rcig, rflag, rq >= 10)]
-        if name == 'outward' and fragments:
-            pieces = [(min(fpos, rpos), max(_aligned_end(fpos, fcig), _aligned_end(rpos, rcig)),
-                       rflag, False)]
-        elif name == 'outward':
-            pieces = [(pos, _aligned_end(pos, cig), flag, bool(flag & 16))
-                      for pos, cig, flag, ok in mates if ok]
-        elif mates[1][3]:  # reverse mate kept: it holds both bounds
-            pieces = [(fpos, _aligned_end(rpos, rcig), rflag, False)]
-        elif mates[0][3]:  # forward mate alone extends by |TLEN|
+    for _, (fpos, fcig, fflag), (rpos, rcig, rflag), tlen, (fq, rq) in _clipped_pair_reads(only):
+        fend, rend = _aligned_end(fpos, fcig), _aligned_end(rpos, rcig)
+        if fq >= 10 and rq >= 10:
+            if fragments:
+                pieces = [(fpos, rend, fflag, False)]
+            elif extend:
+                pieces = [(fpos, rend, fflag, False), (fpos, rend, rflag, True)]
+            elif rpos < fpos:  # clip both mates to the fragment
+                pieces = [(fpos, min(fend, rend), fflag, False), (fpos, rend, rflag, True)]
+            else:
+                pieces = [(fpos, fend, fflag, False), (rpos, rend, rflag, True)]
+        elif rq >= 10:
+            pieces = [(fpos, rend, rflag, False)]
+        elif fq >= 10:
             pieces = [(fpos, fpos + abs(tlen), fflag, False)]
         else:
             pieces = []
@@ -1254,22 +1427,22 @@ def _expected_clipped(collapse, strandedness, rna_filter, extend, only=None, fra
 
 
 @pytest.mark.parametrize('threads', [1, 4])
-@pytest.mark.parametrize('window_size', [None, 16])
 @pytest.mark.parametrize('mode', [
-    ('5prime', 'none', 'none'), ('3prime', 'none', 'none'), ('center', 'none', 'none'),
+    ('5prime', 'forward', 'none'), ('3prime', 'forward', 'none'), ('center', 'none', 'none'),
     ('5prime', 'forward', 'forward'), ('3prime', 'reverse', 'none'),
     ('5prime', 'forward', 'split'), ('center', 'reverse', 'split'),
     ('extend', 'none', 'none'), ('extend', 'forward', 'split')])
-def test_proper_fragment_spans_forward_start_to_reverse_end(tmp_path, mode, window_size, threads):
+def test_proper_fragment_spans_forward_start_to_reverse_end(tmp_path, mode, threads):
     collapse, strandedness, rna_filter = mode
     bam = tmp_path / 'clipped.bam'
     _write_clipped_pairs(bam)
     out, rev = tmp_path / 'out.bw', tmp_path / 'rev.bw'
-    options = dict(extend_reads=5) if collapse == 'extend' else dict(collapse=collapse)
-    if window_size:
-        options['window_size'] = window_size
-    _coverage.bam_coverage_bigwig(
-        str(bam), str(out), out_path_reverse=str(rev), bin_size=1, min_mapping_quality=10,
+    # All observed fragment lengths are below the configured maximum.
+    options = (dict(extend_reads=5, max_fragment_length=10000) if collapse == 'extend'
+               else dict(collapse=collapse))
+    coverage_cli(
+        str(bam), str(out), rev if rna_filter == 'split' else None, bin_size=1,
+        min_mapping_quality=10,
         strandedness=strandedness, filter_rna_strand=rna_filter, threads=threads,
         max_zooms=0, count_unit='fragment', **options)
     expected = _expected_clipped(collapse, strandedness, rna_filter, collapse == 'extend')
@@ -1282,15 +1455,16 @@ def test_proper_fragment_spans_forward_start_to_reverse_end(tmp_path, mode, wind
     ('5prime', 'none', 'none'), ('3prime', 'none', 'none'), ('center', 'none', 'none'),
     ('5prime', 'forward', 'split'), ('3prime', 'reverse', 'none'),
     ('extend', 'none', 'none'), ('extend', 'forward', 'split')])
-def test_read_mode_places_each_dovetailed_mate_on_its_own(tmp_path, mode, threads):
-    """--countUnit read: a dovetailed pair's mates are two single reads."""
+def test_read_mode_places_each_clipped_dovetailed_mate(tmp_path, mode, threads):
+    """Each clipped mate contributes one read, filling the shared span with extension."""
     collapse, strandedness, rna_filter = mode
     bam = tmp_path / 'outward.bam'
     _write_clipped_pairs(bam, only={'outward'})
     out, rev = tmp_path / 'out.bw', tmp_path / 'rev.bw'
     options = dict(extend_reads=5) if collapse == 'extend' else dict(collapse=collapse)
-    _coverage.bam_coverage_bigwig(
-        str(bam), str(out), out_path_reverse=str(rev), bin_size=1, min_mapping_quality=10,
+    coverage_cli(
+        str(bam), str(out), rev if rna_filter == 'split' else None, bin_size=1,
+        min_mapping_quality=10,
         strandedness=strandedness, filter_rna_strand=rna_filter, threads=threads,
         max_zooms=0, count_unit='read', **options)
     expected = _expected_clipped(collapse, strandedness, rna_filter, collapse == 'extend',
@@ -1299,131 +1473,119 @@ def test_read_mode_places_each_dovetailed_mate_on_its_own(tmp_path, mode, thread
         np.testing.assert_array_equal(np.nan_to_num(read_values(path)), expected[stream])
 
 
-_NONPRIMARY_REGIONS = {'chr1': [(k, k + 300) for k in range(0, 40000, 1000)]}
+# A dovetailed pair whose |TLEN| follows the 5'-to-5' convention (BWA-style) is
+# shorter than its aligned span: the completed fragment reaches past what the
+# placing mate alone suggests, so every window that receives it must fetch it.
+DOVETAIL_REVERSE_CIGARS = {
+    'reverse-mate-longer': ((0, 50),),
+    'reverse-mate-spliced': ((0, 10), (3, 30), (0, 10)),
+    'reverse-mate-soft-clipped': ((0, 50), (4, 20)),
+}
 
 
-def _nonprimary_bam(path, templates=400):
-    """Secondary/supplementary alignments before and after their primaries or
-    paired with another secondary; ineligible (MAPQ 0) and ambiguous (two
-    primaries for one end) identities."""
-    rng = np.random.default_rng(11)
-    reads = []
-    for i in range(templates):
-        name, group = f'n{i}', ('AB'[i % 2] if i % 5 == 0 else None)
-        a = int(rng.integers(0, 39000))
-        b = a + int(rng.integers(0, 400))
-        left, right = (99, 147) if i % 2 else (163, 83)
-        tlen = b + 10 - a
-        reads += [record(name, a, b, left, tlen, group=group, mapq=0 if i % 11 == 0 else 60),
-                  record(name, b, a, right, -tlen, group=group)]
-        for j in range(1 + i % 3):
-            reads.append(record(name, int(rng.integers(0, 39000)), b,
-                                left | (256 if j % 2 == 0 else 2048), 0, group=group))
-        reads.append(record(name, int(rng.integers(0, 39000)), int(rng.integers(0, 39000)),
-                            left | 256, 0, group=group))  # mate is another secondary
-        if i % 13 == 0:
-            reads.append(record(name, a + 5, b, left, tlen, group=group))
-    write_bam(path, reads, (40000,))
+@pytest.mark.parametrize('cigar', DOVETAIL_REVERSE_CIGARS.values(), ids=DOVETAIL_REVERSE_CIGARS)
+def test_dovetail_3prime_end_reaches_every_window_boundary(tmp_path, cigar):
+    bam, output = tmp_path / 'dovetail.bam', tmp_path / 'out.bw'
+    observed, expected = [], []
+    # Slide the fragment so a boundary at 100 cuts it after each base.
+    for start in range(51, 100):
+        write_bam(bam, [record('d', start, start + 20, 147, -30, cigar=cigar),
+                        record('d', start + 20, start, 99, 30)], (300,))
+        # Fragment = leftmost to rightmost aligned base; 3' end = its last base.
+        end = start + sum(n for op, n in cigar if op in (0, 3))
+        track = np.zeros(300)
+        track[end - 1] = 1
+        coverage_cli(
+            str(bam), str(output), bin_size=1, aggregation='count', threads=1, max_zooms=0,
+            count_unit='fragment', collapse='3prime', strandedness='forward',
+        )
+        observed.append(read_values(output))
+        expected.append(track)
+    np.testing.assert_array_equal(observed, expected)
 
 
-@pytest.mark.parametrize('threads', [1, 4])
-@pytest.mark.parametrize('region_kind', ['whitelist', 'blacklist'])
-def test_nonprimary_index_budget_spills_identically(tmp_path, region_kind, threads):
-    bam = tmp_path / 'nonprimary.bam'
-    _nonprimary_bam(bam)
-    options = {'filter_mode': 'deeptools', 'filter_by_overlap': True, 'min_mapping_quality': 10,
-               'extend_reads': 30, 'threads': threads, region_kind: _NONPRIMARY_REGIONS}
-    default = {}
-    expected = _budget_run(bam, tmp_path / 'default', options, default)
-    assert expected[0] and default['nonprimary_passes'] == 2
-    assert not default['nonprimary_spilled']
-    for nonprimary_bytes, spilled in ((1 << 20, False), (4096, True), (512, True)):
-        budget = {'nonprimary_bytes': nonprimary_bytes}
-        assert _budget_run(bam, tmp_path / f'tiny{nonprimary_bytes}', options, budget) == expected
-        assert budget['nonprimary_passes'] == 2
-        assert budget['nonprimary_spilled'] == spilled
-        assert budget['peak_nonprimary_bytes'] <= nonprimary_bytes + 256  # a few records of slack
-    assert sorted(p.name for p in tmp_path.iterdir() if 'nonprimary' in p.name) == ['nonprimary.bam', 'nonprimary.bam.bai']
+@pytest.mark.parametrize('normalization', ['read-count', 'BPM'])
+def test_dovetail_3prime_end_survives_production_window_boundary(tmp_path, normalization):
+    bam, output = tmp_path / 'dovetail.bam', tmp_path / 'out.bedgraph'
+    write_bam(bam, [record('d', 262104, 262124, 147, -30, cigar=((0, 50),)),
+                    record('d', 262124, 262104, 99, 30)], (600000,))
+    bamCoverage.main(['-b', str(bam), '-o', str(output), '-of', 'bedgraph', '-bs', '1',
+                      '-p', '1', '--countUnit', 'fragment', '--collapse', '3prime',
+                      '--strandedness', 'forward', '--normalizeUsing', normalization])
+    rows = [line.split('\t') for line in output.read_text().splitlines()]
+    # One fragment: its 3' end (base 262153) holds the whole signal.
+    value = 1.0 if normalization == 'read-count' else 1e6
+    assert [(int(b), int(e), float(v)) for _, b, e, v in rows if float(v)] == [(262153, 262154, value)]
 
 
-def _multimapper_bam(path, templates):
-    """Primaries in [0, 10000); secondaries in the whitelisted [20000, 30000).
-    Even templates' secondaries share their primary end's identity; odd ones
-    pair with each other, as STAR writes them, so they resolve to nothing."""
-    rng = np.random.default_rng(5)
-    reads, kept = [], []
-    for i in range(templates):
-        name = f'm{i}'
-        a = int(rng.integers(0, 9500))
-        b = a + int(rng.integers(0, 400))
-        pair = [record(name, a, b, 99, b + 10 - a), record(name, b, a, 147, a - b - 10)]
-        secondaries = []
-        for _ in range(3):
-            where = int(rng.integers(20000, 29990))
-            mate = b if i % 2 == 0 else int(rng.integers(20000, 29990))
-            secondaries.append(record(name, where, mate, 99 | 256, 0))
-        reads += pair + secondaries
-        kept += secondaries + (pair if i % 2 == 0 else [])
-    write_bam(path, reads, (40000,))
-    expected = np.zeros(40000)
-    for read in kept:
-        expected[read.reference_start:read.reference_start + 10] += 1
-    return expected
+SUPPLEMENTARY_PAIR = [record("t", 10, 50, 99, 50), record("t", 50, 10, 147, -50)]
 
 
-@pytest.mark.parametrize('templates', [4000, 20000])
-def test_multimapper_nonprimary_index_stays_within_budget_in_linear_time(tmp_path, templates):
-    import time
-    bam = tmp_path / 'multi.bam'
-    expected = _multimapper_bam(bam, templates)
-    timings = {}
-    for nonprimary_bytes in (None, 64 << 10, 4096):
-        budget = {} if nonprimary_bytes is None else {'nonprimary_bytes': nonprimary_bytes}
-        out = tmp_path / f'multi{nonprimary_bytes}.bw'
-        started = time.monotonic()
-        _coverage.bam_coverage_bigwig(
-            str(bam), str(out), bin_size=1, aggregation='count', filter_mode='deeptools',
-            filter_by_overlap=True, whitelist={'chr1': [(20000, 30000)]}, threads=4,
-            max_zooms=0, mate_budget=budget)
-        timings[nonprimary_bytes] = time.monotonic() - started
-        np.testing.assert_array_equal(read_values(out), expected)
-        if nonprimary_bytes:
-            assert budget['peak_nonprimary_bytes'] <= nonprimary_bytes + 256
-            assert budget['nonprimary_passes'] == 2 and budget['nonprimary_spilled']
-    # Exceeding the budget costs disk merges, never extra BAM passes.
-    assert timings[64 << 10] < 2 and timings[4096] < 2, timings
+@pytest.mark.parametrize(
+    "reads,options,covered",
+    [
+        pytest.param(
+            SUPPLEMENTARY_PAIR + [record("t", 100, 50, 2147, 50)],
+            {"filter_mode": "deeptools", "count_unit": "read"},
+            [(10, 20), (50, 60), (100, 110)],
+            id="supplementary-with-mate-fields-is-its-own-alignment",
+        ),
+        pytest.param(
+            SUPPLEMENTARY_PAIR
+            + [record("t", 100, 50, 2147, 50, cigar=((0, 5), (3, 5), (0, 0)))],
+            {"filter_mode": "deeptools", "count_unit": "read"},
+            [(10, 20), (50, 60), (100, 105)],
+            id="supplementary-ending-in-empty-block",
+        ),
+        pytest.param(
+            [record("d", 30, 40, 147, -30, cigar=((4, 10), (2, 25))),
+             record("d", 40, 30, 99, 30)],
+            {}, [(40, 50)], id="dovetail-mate-soft-clip-and-deletion-only",
+        ),
+        pytest.param(
+            [record("d", 10, 20, 147, -20, cigar=((2, 30), (1, 10))),
+             record("d", 20, 10, 99, 20)],
+            {}, [(20, 30)], id="dovetail-mate-deletion-and-insertion-only",
+        ),
+        pytest.param(
+            [record("d", 80, 100, 147, -50, cigar=((1, 5), (3, 50))),
+             record("d", 100, 80, 99, 50)],
+            {}, [(100, 110)], id="dovetail-mate-insertion-and-skip-only",
+        ),
+    ],
+)
+def test_mates_without_usable_fragment_shape_count_their_own_blocks(
+    tmp_path, reads, options, covered
+):
+    bam, output = tmp_path / "mates.bam", tmp_path / "out.bw"
+    write_bam(bam, reads)
+    native_options = {"count_unit": "fragment", **options}
+    coverage_cli(bam, output, bin_size=1, max_zooms=0, in_child=True, **native_options)
+    expected = np.zeros(200)
+    for begin, end in covered:
+        expected[begin:end] = 1
+    np.testing.assert_array_equal(read_values(output), expected)
 
 
-def test_nonprimary_spill_files_are_removed_after_an_error(tmp_path):
-    bam, out = tmp_path / 'nonprimary.bam', tmp_path / 'out.bw'
-    _nonprimary_bam(bam)
-    blocker = tmp_path / 'out.bw.nonprimary.index'  # the spilled index cannot be written
-    blocker.mkdir()
-    (blocker / 'keep').touch()
-    with pytest.raises(RuntimeError, match='spill file'):
-        _coverage.bam_coverage_bigwig(
-            str(bam), str(out), bin_size=10, filter_mode='deeptools', filter_by_overlap=True,
-            whitelist=_NONPRIMARY_REGIONS, mate_budget={'nonprimary_bytes': 4096})
-    assert sorted(p.name for p in tmp_path.iterdir()) == [
-        'nonprimary.bam', 'nonprimary.bam.bai', 'out.bw.nonprimary.index']
-
-
-def test_nonprimary_bloom_false_positives_do_not_change_results(tmp_path):
-    """At 1 KB the 256-byte Bloom filter is saturated by 20,000 identities, so
-    nearly every alignment reaches the join; only real matches inherit."""
-    bam = tmp_path / 'multi.bam'
-    expected = _multimapper_bam(bam, 20000)
-    for nonprimary_bytes in (None, 1024):
-        budget = {} if nonprimary_bytes is None else {'nonprimary_bytes': nonprimary_bytes}
-        out = tmp_path / f'bloom{nonprimary_bytes}.bw'
-        _coverage.bam_coverage_bigwig(
-            str(bam), str(out), bin_size=1, aggregation='count', filter_mode='deeptools',
-            filter_by_overlap=True, whitelist={'chr1': [(0, 5000), (20000, 30000)]}, threads=2,
-            max_zooms=0, mate_budget=budget)
-        values = read_values(out)
-        if nonprimary_bytes is None:
-            reference = values
-        else:
-            np.testing.assert_array_equal(values, reference)
-            assert budget['nonprimary_passes'] == 2 and budget['nonprimary_spilled']
-    assert values.sum() > expected.sum()  # primaries inside (0, 5000) count on their own
+@pytest.mark.parametrize("supplementary,depths", [
+    pytest.param(record("t", 30, 50, 2147, 50), [(10, 30, 2), (30, 60, 3), (60, 80, 1)],
+                 id="forward-supplementary-extends-by-pair-fields"),
+    pytest.param(record("t", 55, 10, 2195, -50), [(10, 60, 3), (60, 65, 1)],
+                 id="reverse-supplementary-extends-by-pair-fields"),
+])
+def test_deeptools_filter_mode_extends_admitted_supplementary_like_deeptools(
+    tmp_path, supplementary, depths
+):
+    # --filterMode deeptools admits a supplementary alignment; with read unit
+    # and -e 20 each proper mate fills the fragment 10-60, and the proper-flagged
+    # supplementary is extended by its pair fields, not by 20 (forward: 30 + TLEN;
+    # reverse: mate start 10 to its own end 65). deepTools 3.5.6 gives the same
+    # whole track. Guard: the native writer once crashed on these reads.
+    bam, output = tmp_path / "supplementary.bam", tmp_path / "out.bw"
+    write_bam(bam, SUPPLEMENTARY_PAIR + [supplementary])
+    coverage_cli(bam, output, bin_size=1, max_zooms=0, filter_mode="deeptools",
+                 count_unit="read", extend_reads=20, aggregation="count", in_child=True)
+    expected = np.zeros(200)
+    for begin, end, depth in depths:
+        expected[begin:end] = depth
+    np.testing.assert_array_equal(read_values(output), expected)

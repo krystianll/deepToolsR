@@ -232,32 +232,33 @@ def explicit_run_options(argv):
 
 
 class StagedNumeric:
-    """Batch projected statistics and scan misses through session caches.
+    """Profile statistics, percentile scans and heatmap bitmaps from a store.
 
-    The first percentile scan opens the ``limits`` stage, so a scan is a
+    The store is a ``PlotSession`` (its caches) or a function step's held
+    results. ``stage(name)`` is called when the limits and bitmaps stages
+    begin: the first percentile scan opens ``limits``, so a scan is a
     cancellation checkpoint for run and describe alike.
     """
 
-    def __init__(self, session, cancelled, progress):
-        self.session = session
-        self.cancelled = cancelled
-        self.progress = progress
+    def __init__(self, store, stage):
+        self.store = store
+        self.stage = stage
         self.limits_staged = False
 
     def statistics_batch(self, data, pairs, spec, threads):
-        return self.session.statistics_batch(data, pairs, spec, threads)
+        return self.store.statistics_batch(data, pairs, spec, threads)
 
     def scan(self, data, probabilities, exact, threads, region=None):
         if not self.limits_staged:
-            self.session.stage('limits', self.cancelled, self.progress)
+            self.stage('limits')
             self.limits_staged = True
-        return self.session.scan(data, probabilities, exact, threads, region)
+        return self.store.scan(data, probabilities, exact, threads, region)
 
     def render(self, requests, threads):
         if not requests:
             return
-        self.session.stage('bitmaps', self.cancelled, self.progress)
-        self.session.render_bitmaps(requests, threads)
+        self.stage('bitmaps')
+        self.store.render_bitmaps(requests, threads)
 
 
 class PlotSession:

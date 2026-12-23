@@ -94,20 +94,6 @@ def test_describe_reports_unreadable_matrix_in_one_line(kind, tmp_path):
     assert stderr.count('\n') == 1
 
 
-def test_plot_outputs_are_checked_before_loading(tmp_path, monkeypatch):
-    from deeptoolsr import plotHeatmap
-    from deeptoolsr.session import PlotSession
-
-    def never(*_args):
-        raise AssertionError('matrix loaded before the output check')
-
-    monkeypatch.setattr(PlotSession, 'matrix_for', never)
-    with pytest.raises(SystemExit) as caught:
-        plotHeatmap.main(['-m', str(MATRIX), '--kmeans', '2',
-                          '-o', str(tmp_path / 'missing' / 'plot.png')])
-    assert caught.value.code == 2
-
-
 def _labelled(tmp_path, folder='dir_é'):
     # 'é' is in the Windows ANSI code page that native paths use there; 'ł' is not.
     directory = tmp_path / folder

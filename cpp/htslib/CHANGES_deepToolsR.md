@@ -1,7 +1,7 @@
 # Local changes to htslib
 
 Upstream: htslib by Genome Research Ltd, <https://github.com/samtools/htslib>,
-release `1.24`. Licences: MIT (Expat) and, for `cram/`, BSD-3-Clause
+release `1.25`. Licences: MIT (Expat) and, for `cram/`, BSD-3-Clause
 (`LICENSES/htslib-MIT-and-BSD-3-Clause.txt`).
 
 Subset: only the library sources deepToolsR builds are vendored. Every other

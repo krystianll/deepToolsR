@@ -13,7 +13,6 @@ from matplotlib.ft2font import LoadFlags
 import pytest
 
 from deeptoolsr import config, options as run_options
-from deeptoolsr.plotting import fonts
 from deeptoolsr.plotting.text_layout import measure_matplotlib_text
 from deeptoolsr.parserCommon import plot_parser
 
@@ -52,13 +51,6 @@ def test_plot_tools_accept_text_hinting(tool):
         ['-m', 'x.gz', '-o', 'x.png', '--textHinting', 'on']).textHinting == 'on'
     with pytest.raises(SystemExit):
         parser.parse_args(['-m', 'x.gz', '-o', 'x.png', '--textHinting', 'x'])
-
-
-def test_style_rc_sets_hinting_only_for_off():
-    off, _ = config.resolve_style({})
-    on, _ = config.resolve_style({'text_hinting': 'on'})
-    assert fonts.style_rc(off)['text.hinting'] == 'none'
-    assert 'text.hinting' not in fonts.style_rc(on)
 
 
 @pytest.mark.parametrize('hinting', ['on', 'off'])

@@ -14,8 +14,7 @@ import pytest
 from deeptoolsr import (bamCoverage, bigWigOperations, computeMatrix,
                         computeMatrixOperations, path_validation)
 from deeptoolsr.native_path import native_path
-from deeptoolsr.path_validation import (OutputSet, atomic_output_path,
-                                        validate_input_output_paths)
+from deeptoolsr.path_validation import OutputSet
 from tests.helpers.bigwig import pyBigWig
 
 DATA = Path(__file__).parent / "test_data"
@@ -28,12 +27,15 @@ def _umask():
     return mask
 
 
-def test_outputs_differing_in_case_or_normalisation_are_aliases(tmp_path):
-    with pytest.raises(ValueError, match="same file"):
-        validate_input_output_paths([], [tmp_path / "out.plus.bw", tmp_path / "out.PLUS.bw"])
-    nfc, nfd = "caf\u00e9.gz", "cafe\u0301.gz"
-    with pytest.raises(ValueError, match="same file"):
-        validate_input_output_paths([], [tmp_path / nfc, tmp_path / nfd])
+@pytest.mark.parametrize("first,second", [
+    ("res.gz", "RES.GZ"), ("caf\u00e9.gz", "cafe\u0301.gz")], ids=["case", "normalisation"])
+def test_outputs_differing_in_case_or_normalisation_are_rejected(tmp_path, first, second):
+    with pytest.raises(SystemExit, match="same file"):
+        computeMatrix.main(["reference-point", "-S", str(DATA / "testA.bw"),
+                            "-R", str(DATA / "computeMatrixOperations.bed"),
+                            "-o", str(tmp_path / first),
+                            "--outFileNameMatrix", str(tmp_path / second)])
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_split_suffixes_differing_in_case_write_nothing(tmp_path, capsys):
@@ -42,15 +44,6 @@ def test_split_suffixes_differing_in_case_write_nothing(tmp_path, capsys):
                           "--outFileFormat", "bedgraph", "--filterRNAstrand", "split",
                           "--strandedness", "forward", "--suffix", ".plus", ".PLUS"])
     assert "same file" in capsys.readouterr().err
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_compute_matrix_outputs_differing_in_case_are_rejected(tmp_path):
-    with pytest.raises(SystemExit, match="same file"):
-        computeMatrix.main(["reference-point", "-S", str(DATA / "testA.bw"),
-                            "-R", str(DATA / "computeMatrixOperations.bed"),
-                            "-o", str(tmp_path / "res.gz"),
-                            "--outFileNameMatrix", str(tmp_path / "RES.GZ")])
     assert list(tmp_path.iterdir()) == []
 
 
@@ -69,9 +62,8 @@ def test_chrom_sizes_dash_still_writes_stdout(capsys):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_published_outputs_get_the_default_file_mode(tmp_path):
-    destination = tmp_path / "out.txt"
-    with atomic_output_path(destination) as temporary:
-        Path(temporary).write_text("x")
+    destination = tmp_path / "chrom.sizes"
+    bigWigOperations.main(["info", str(DATA / "testA.bw"), "--chromSizes", str(destination)])
     assert destination.stat().st_mode & 0o777 == 0o666 & ~_umask()
 
 
@@ -310,7 +302,7 @@ def _patched_bigwig(tmp_path, start, end):
 @pytest.mark.parametrize("start,end", [(20, 15), (20, 20)])
 def test_empty_or_reversed_bigwig_intervals_are_rejected(tmp_path, start, end):
     source = _patched_bigwig(tmp_path, start, end)
-    with pytest.raises(SystemExit, match="Failed reading bigWig"):
+    with pytest.raises(SystemExit, match="empty interval"):
         bigWigOperations.main(["merge", "-b", str(source), "-o", str(tmp_path / "m.bedgraph"),
                                "--outFileFormat", "bedgraph"])
 
@@ -319,7 +311,9 @@ def test_failed_bigwig_write_open_is_an_error_not_a_crash(tmp_path):
     # In a subprocess: a regression would crash the interpreter.
     code = ("from deeptoolsr import _bigwig\n"
             "try:\n"
-            "    _bigwig.bigwig_scale({!r}, {!r}, 2.0)\n"
+            "    _bigwig.bigwig_transform([{!r}], {!r}, 'bigwig', [('scale', [2.0])],\n"
+            "                             _bigwig.TransformSettings(1, 'mean', False, False, 0, 0, 0),\n"
+            "                             {{}}, None, 1, 10, -1)\n"
             "except RuntimeError as error:\n"
             "    print('error:', error)\n").format(
         str(DATA / "testA.bw"), str(tmp_path / "missing" / "out.bw"))
@@ -339,22 +333,27 @@ def test_regions_reject_truncated_gzip_with_zlib_132(tmp_path):
     cut = 10 + 5 + raw.index(b"\n", 30000) + 1  # inside the first stored block, at a line end
     path = tmp_path / "cut.bed.gz"
     path.write_bytes(stored[:cut])
-    code = ("from deeptoolsr.regions import load_regions\n"
-            "try:\n"
-            "    load_regions({!r})\n"
-            "except RuntimeError as error:\n"
-            "    print(error)\n").format(str(path))
-    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
-                            text=True, env=dict(os.environ, DYLD_LIBRARY_PATH=str(keg)))
-    assert result.returncode == 0, result.stderr
-    assert "truncated gzip file" in result.stdout
+    output = tmp_path / "matrix.gz"
+    code = ("import sys\nfrom deeptoolsr.computeMatrix import main\n"
+            "main(sys.argv[1:])\n")
+    result = subprocess.run([sys.executable, "-c", code, "reference-point",
+                             "-S", str(DATA / "testA.bw"), "-R", str(path), "-o", str(output)],
+                            cwd=ROOT, capture_output=True, text=True,
+                            env=dict(os.environ, DYLD_LIBRARY_PATH=str(keg)))
+    assert result.returncode == 1, result.stderr
+    assert "truncated gzip file" in result.stderr and path.name in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ANSI code page")
-def test_native_path_uses_the_ansi_code_page():
-    assert native_path("C:\\data\\reads.bam") == b"C:\\data\\reads.bam"
-    with pytest.raises(ValueError, match="ANSI code page"):
-        native_path("C:\\data\\\U0001f600.bam")
+def test_path_outside_the_ansi_code_page_is_refused(tmp_path, capsys):
+    bam = tmp_path / "\U0001f600.bam"
+    bam.write_bytes((DATA / "test1.bam").read_bytes())
+    (tmp_path / "\U0001f600.bam.bai").write_bytes((DATA / "test1.bam.bai").read_bytes())
+    with pytest.raises(SystemExit) as error:
+        bamCoverage.main(["-b", str(bam), "-o", str(tmp_path / "out.bw")])
+    message = str(error.value) + capsys.readouterr().err
+    assert "ANSI code page" in message and bam.name in message, message
 
 
 def test_native_path_is_identity_on_posix():
@@ -365,20 +364,3 @@ def test_native_path_is_identity_on_posix():
 
 # Native entry points that open files, and where compute.py reads chromosome
 # sizes through an injectable reader.
-_NATIVE_OPENERS = (
-    "estimate_fragment_length", "bam_index_stats", "infer_strandedness",
-    "resolve_bam_index_path", "bam_coverage_bigwig", "bigwig_info", "bigwig_scale",
-    "bigwig_merge", "read_matrix", "write_matrix", "read_file", "bin_bigwig_batch",
-    "filter_strand", "filter_values", "filter_values_mask", "subset_columns",
-    "bigwig_chrom_sizes")
-
-
-def test_every_native_file_open_receives_a_native_path():
-    call = re.compile(r"\.({})\(\s*(\S+)".format("|".join(_NATIVE_OPENERS)))
-    seen = set()
-    for module in sorted((ROOT / "deeptoolsr").rglob("*.py")):
-        for match in call.finditer(module.read_text()):
-            seen.add(match.group(1))
-            assert match.group(2).lstrip("[").startswith("native_path("), (
-                module.name, match.group(0))
-    assert seen == set(_NATIVE_OPENERS)

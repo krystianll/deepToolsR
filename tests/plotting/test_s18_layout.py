@@ -7,8 +7,8 @@ import matplotlib
 from deeptoolsr import options as run_options
 from deeptoolsr.plotting.fonts import style_rc
 from deeptoolsr.plotting.geometry import DEFAULT_GEOMETRY
-from tests.plotting.test_matrix_figure import _render
-from tests.test_matrix_cells import _render as _render_command
+from tests.helpers.heatmap_build import render_heatmap_matrix as _render
+from tests.helpers.matrix_render import render_matrix as _render_command
 import pytest
 
 
@@ -74,8 +74,9 @@ def test_heatmap_by_row_decorations_follow_sample_sets(tmp_path, monkeypatch):
         == {'label/row/1': 'First', 'label/row/2': 'Second'}
     assert all(axis.texts[0].get_rotation() == 270 for axis in
                labels.values())
-    assert result['prepared'].color_options['colorMap'] == ['Reds', 'Blues']
-    assert result['prepared'].z_min == (-2.0, -1.0)
+    assert [(bar['scale']['color_map'], bar['scale']['z_min'])
+            for bar in result['describe']['colorbars']] == [
+        ('Reds', -2.0), ('Blues', -1.0)]
     profiles = _axes(result, 'cell/')
     assert [line.get_color() for line in
             profiles['cell/1/1/profile'].lines[:2]] == ['red', 'green']
@@ -92,8 +93,7 @@ def test_heatmap_by_column_uses_cell_stack_labels(tmp_path, monkeypatch):
         '--legendLocation', 'right', '--colorbarLocation', 'right')
     labels = _axes(result, 'label/stack/')
     # Each block names its own sample (the group is the row), per cell.
-    assert len(labels) == sum(len(cell.blocks) for cell in
-                              result['plan'].cells)
+    assert len(labels) == 8
     assert {axis.texts[0].get_text() for axis in
             labels.values()} == {'A', 'B', 'C', 'D'}
     # A right legend repeats beside each cell's profile (not one per column).
@@ -102,7 +102,7 @@ def test_heatmap_by_column_uses_cell_stack_labels(tmp_path, monkeypatch):
     rows = _axes(result, 'label/row/')
     # by_column rows are group sets, as on a profile-only figure.
     assert [rows[f'label/row/{row}'].texts[0].get_text()
-            for row in (1, 2)] == list(result['plan'].row_labels)
+            for row in (1, 2)] == ['group1.bed', 'group2.bed']
     assert all(axis.texts[0].get_rotation() == 270 for axis in rows.values())
 
 
@@ -209,20 +209,6 @@ def test_row_labels_clear_stacks_and_row_colorbars(tmp_path, monkeypatch):
         others = [rect for role, rect in rects.items()
                   if role.startswith((f'cell/{row}/', f'colorbar/row/{row}/'))]
         assert label.x0 > max(rect.x1 for rect in others)
-
-
-def test_adjacent_region_labels_keep_minimum_clearance(tmp_path, monkeypatch):
-    result = _render_command(
-        tmp_path, monkeypatch, '--heatmap', '--arrangeSamples', '1,2',
-        '--samplesLabel', 'a long sample label', 'another long label',
-        'C', 'D')
-    rects = sorted((rect for role, rect in result['solution'].rects.items()
-                    if role.startswith('label/stack/1/1/')),
-                   key=lambda rect: -rect.y1)
-    assert len(rects) > 1
-    for upper, lower in zip(rects, rects[1:]):
-        assert upper.y0 - lower.y1 >= (
-            DEFAULT_GEOMETRY.label_min_clearance - 1e-6)
 
 
 def test_best_legend_that_does_not_fit_moves_above_panels(

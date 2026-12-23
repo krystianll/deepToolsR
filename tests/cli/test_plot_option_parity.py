@@ -69,13 +69,16 @@ def test_heatmap_summary_height_reaches_the_figure(tmp_path):
                            ['--profile', '--heatmap', '--profileHeight', '3'])
 
 
-def test_heatmap_axis_visibility_sets_both_axes():
-    args, spec = _spec(plotHeatmap, 'plotHeatmapR',
-                       ['--xAxisVisibility', 'show_all',
-                        '--yAxisVisibilitySummaryPlot', 'show_all',
-                        '--axisVisibility', 'outer_merged'])
-    assert args.xAxisVisibility == args.yAxisVisibility == 'outer_merged'
-    assert spec.x_axis_visibility == spec.y_axis_visibility == 'outer_merged'
+def test_heatmap_axis_visibility_sets_both_axes(tmp_path):
+    merged = _render(plotHeatmap, tmp_path, 'heatmap',
+                     ['--xAxisVisibility', 'show_all',
+                      '--yAxisVisibilitySummaryPlot', 'show_all',
+                      '--axisVisibility', 'outer_merged'])
+    assert merged != _render(plotHeatmap, tmp_path, 'plain', [])
+    assert merged == _render(plotMatrix, tmp_path, 'matrix',
+                             ['--profile', '--heatmap',
+                              '--xAxisVisibility', 'outer_merged',
+                              '--yAxisVisibility', 'outer_merged'])
 
 
 def test_heatmap_profile_table_matches_plot_matrix(tmp_path):
@@ -105,19 +108,3 @@ def test_heatmap_profile_table_needs_the_summary_plot(tmp_path):
         'needs a profile panel (--showSummaryPlot on)')
     assert errors[1].endswith('needs a profile panel (--profile)')
     assert not table.exists()
-
-
-def test_heatmap_help_sections():
-    from deeptoolsr.parserCommon import plot_parser
-    titles = [group.title for group in
-              plot_parser('plotHeatmapR', full_color_help=False)._action_groups
-              if group._group_actions]
-    start = titles.index('Common options')
-    assert titles[start:start + 3] == ['Common options', 'Heatmap options',
-                                       'Summary plot options']
-    summary = next(group for group in
-                   plot_parser('plotHeatmapR')._action_groups
-                   if group.title == 'Summary plot options')
-    dests = {action.dest for action in summary._group_actions}
-    assert {'outFileNameData', 'profileHeight', 'yAxisVisibility',
-            'profileAspectRatio', 'colors', 'legendLocation'} <= dests

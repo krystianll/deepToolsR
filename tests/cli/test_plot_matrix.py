@@ -1,16 +1,13 @@
 """The shared plot front end preserves the two established commands."""
 
 from pathlib import Path
+import re
 
-import numpy as np
 import pytest
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
 
 from deeptoolsr import plotHeatmap, plotMatrix, plotProfile
-from deeptoolsr.matrix import Matrix, OwnedMatrix
-from deeptoolsr.plotting import matrix_figure
-from tests.test_plot_baselines import (
+from deeptoolsr.describe import describe
+from tests.helpers.plot_baselines import (
     HEATMAP_CASES, MATRIX_CASES, PROFILE_CASES)
 
 
@@ -143,7 +140,6 @@ def test_formerly_guarded_heatmap_modes_render_and_describe(extra, tmp_path):
             '-o', str(tmp_path / 'out.png'), '--profile', '--heatmap', *extra]
     plotMatrix.main(argv)
     assert (tmp_path / 'out.png').stat().st_size > 0
-    from deeptoolsr.describe import describe
     record = describe('plotMatrixR', argv)
     assert record['cells']
     assert any(cell['blocks'] for cell in record['cells'])
@@ -205,8 +201,8 @@ def test_invalid_summary_plot_choices_are_usage_errors(choice, capsys):
                                   '--showSummaryPlot', choice])
     assert stopped.value.code == 2
     error = capsys.readouterr().err
-    assert "'on'" in error
-    assert "'off'" in error
+    # The option and its allowed choices; argparse quotes them on some Python versions only.
+    assert '--showSummaryPlot' in error and re.search(r"\bon\b'?, '?off\b", error)
 
 
 def test_plot_matrix_error_spells_its_y_min(capsys):
@@ -220,7 +216,6 @@ def test_plot_matrix_error_spells_its_y_min(capsys):
 def test_heatmap_wrapper_arrangement_renders_and_describes(tmp_path):
     argv = ['-m', str(DATA / 'master_multi.mat.gz'),
             '-o', str(tmp_path / 'out.png'), '--arrangeSamples', '1,2', '3,4']
-    from deeptoolsr.describe import describe
     plotHeatmap.main(argv)
     assert (tmp_path / 'out.png').stat().st_size > 0
     record = describe('plotHeatmapR', argv)
@@ -256,133 +251,37 @@ def test_profile_only_explicit_defaults_match_profile_wrapper_bytes(tmp_path):
     assert outputs[0] == outputs[1]
 
 
-def _capture_prepared(tmp_path, monkeypatch, stem, *flags, matrix_path=None,
-                      draw=True):
-    """Observe request inputs at the CLI's preparation and raster boundary."""
-    captured = {'rasters': []}
-    original_build = plotMatrix.build_matrix_figure
-    original_flush = matrix_figure.flush_deferred_heatmap_rasters
-
-    def build(matrix, layout, labels, plan, spec, prepared, run, extents,
-              **kwargs):
-        captured.update(layout=layout, plan=plan, prepared=prepared)
-        if not draw:
-            figure = Figure()
-            FigureCanvasAgg(figure)
-            return figure, None
-        renderer = kwargs.get('raster_renderer')
-        if renderer is not None:
-            def capture_rasters(requests, threads):
-                captured['rasters'].extend(requests)
-                return renderer(requests, threads)
-
-            kwargs['raster_renderer'] = capture_rasters
-        return original_build(
-            matrix, layout, labels, plan, spec, prepared, run, extents,
-            **kwargs)
-
-    def flush(requests, threads):
-        captured['rasters'].extend(requests)
-        return original_flush(requests, threads)
-
-    argv = ['-m', str(matrix_path or DATA / 'master_multi.mat.gz'), '-p', '1',
-            '-o', str(tmp_path / (stem + '.png')), *flags]
-    with monkeypatch.context() as patch:
-        patch.setattr(plotMatrix, 'build_matrix_figure', build)
-        patch.setattr(matrix_figure, 'flush_deferred_heatmap_rasters', flush)
-        plotMatrix.main(argv)
-    return captured
+def test_profile_toggle_keeps_heatmap_outputs_and_limits(tmp_path):
+    matrix = str(DATA / 'master_multi.mat.gz')
+    outputs, ranges = [], []
+    for flags in (('--heatmap',), ('--heatmap', '--profile')):
+        stem = tmp_path / str(len(flags))
+        argv = ['-m', matrix, '-p', '1', '--sortRegions', 'no', *flags]
+        plotMatrix.main([*argv, '-o', f'{stem}.png',
+                         '--outFileNameMatrix', f'{stem}.tab',
+                         '--outFileSortedRegions', f'{stem}.bed'])
+        outputs.append((Path(f'{stem}.tab').read_bytes(),
+                        Path(f'{stem}.bed').read_bytes()))
+        ranges.append([bar['z_range'] for bar in describe(
+            'plotMatrixR', argv, force_load=True)['colorbars']])
+    assert outputs[0] == outputs[1] and ranges[0] == ranges[1]
+    assert ranges[0]
 
 
-def _raster_request_key(request):
-    block = request['data']
-    return (
-        request['rows'], request['cols'], request['vmin'], request['vmax'],
-        request['out_h'], request['out_w'], request['interpolation'],
-        request['alpha'], request['lut'].tobytes(), tuple(request['bad']),
-        block.row_range, block.col_range,
-        None if block.rows is None else block.rows.tobytes(),
-        None if block.cols is None else block.cols.tobytes())
-
-
-def _statistics(prepared, plan):
-    return prepared.statistics_by_key
-
-
-def _interval_bytes(statistics):
-    return {key: (value.center.tobytes(),
-                  None if value.lower is None else value.lower.tobytes(),
-                  None if value.upper is None else value.upper.tobytes())
-            for key, value in statistics.items()}
-
-
-def test_profile_toggle_keeps_heatmap_raster_requests_and_limits(
-        tmp_path, monkeypatch):
-    heatmap = _capture_prepared(tmp_path, monkeypatch, 'heatmap',
-                                '--heatmap', '--sortRegions', 'no')
-    both = _capture_prepared(tmp_path, monkeypatch, 'both',
-                             '--heatmap', '--profile', '--sortRegions', 'no')
-    assert heatmap['layout'].digest() == both['layout'].digest()
-    assert heatmap['rasters'] and both['rasters']
-    assert [_raster_request_key(request) for request in heatmap['rasters']] == \
-        [_raster_request_key(request) for request in both['rasters']]
-    for name in ('percentiles', 'z_min', 'z_max', 'z_mid'):
-        left = getattr(heatmap['prepared'], name)
-        right = getattr(both['prepared'], name)
-        assert (left is right is None or np.array_equal(
-            left, right, equal_nan=True))
-
-
-@pytest.mark.parametrize('plot_type', ('ci', 'bootstrap'))
-def test_heatmap_toggle_keeps_statistics_when_data_spec_is_unchanged(
-        tmp_path, monkeypatch, plot_type):
-    # `ci` is the analytic t interval; `bootstrap` is resampling based.
-    options = ('--profile', '--plotType', plot_type, '--averageType', 'mean',
-               '--sortRegions', 'keep')
-    profile = _capture_prepared(tmp_path, monkeypatch, 'profile', *options,
-                                draw=False)
-    both = _capture_prepared(tmp_path, monkeypatch, 'both',
-                             *options, '--heatmap', draw=False)
-    assert profile['layout'].digest() == both['layout'].digest()
-    assert _interval_bytes(_statistics(profile['prepared'], profile['plan'])) == \
-        _interval_bytes(_statistics(both['prepared'], both['plan']))
-
-
-def test_heatmap_toggle_changes_order_sensitive_bootstrap_intervals(
-        tmp_path, monkeypatch):
-    source = Matrix.load(str(DATA / 'master_multi.mat.gz'), 1)
-    values = np.random.default_rng(17).lognormal(
-        size=(24, source.values.shape[1])).astype(np.float32)
-    values *= np.linspace(0.5, 2.0, 24, dtype=np.float32)[:, None]
-    parameters = dict(source.header.parameters)
-    parameters['group_boundaries'] = [0, 12, 24]
-    regions = [source.regions[row % 3 + (row // 12) * 3]
-               for row in range(24)]
-    path = tmp_path / 'order_sensitive.gz'
-    OwnedMatrix.from_compute(parameters, values, regions).save(
-        path, compressed=True, threads=1)
-    options = ('--profile', '--plotType', 'bootstrap',
-               '--averageType', 'mean', '--sortRegions', 'descend')
-    profile = _capture_prepared(
-        tmp_path, monkeypatch, 'profile', *options, matrix_path=path,
-        draw=False)
-    both = _capture_prepared(tmp_path, monkeypatch, 'both',
-                             *options, '--heatmap', matrix_path=path,
-                             draw=False)
-    assert profile['layout'].digest() != both['layout'].digest()
-    first = _interval_bytes(_statistics(profile['prepared'], profile['plan']))
-    second = _interval_bytes(_statistics(both['prepared'], both['plan']))
-    assert first.keys() == second.keys()
-    assert any(first[key][1:] != second[key][1:] for key in first)
-
-
-def test_profile_table_is_written_with_or_without_heatmaps(tmp_path):
+# `ci` is the analytic t interval; `bootstrap` is resampling based.
+@pytest.mark.parametrize('statistics', [
+    (),
+    ('--plotType', 'ci', '--averageType', 'mean', '--sortRegions', 'keep'),
+    ('--plotType', 'bootstrap', '--averageType', 'mean', '--sortRegions', 'keep'),
+])
+def test_profile_table_is_written_with_or_without_heatmaps(tmp_path, statistics):
     matrix = str(DATA / 'master_multi.mat.gz')
     tables = []
     for flags in (('--profile',), ('--profile', '--heatmap')):
         table = tmp_path / f'{len(flags)}.tsv'
         plotMatrix.main(['-m', matrix, '-o', str(tmp_path / 'plot.png'),
-                         '-p', '1', '--outFileNameData', str(table), *flags])
+                         '-p', '1', '--outFileNameData', str(table), *flags,
+                         *statistics])
         tables.append(table.read_bytes())
     assert tables[0] and tables[0] == tables[1]
     with pytest.raises(SystemExit, match='needs a profile panel'):

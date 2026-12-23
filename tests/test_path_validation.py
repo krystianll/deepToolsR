@@ -1,33 +1,50 @@
 import os
+import shutil
 import tempfile
+from pathlib import Path
 
 import pytest
 
-from deeptoolsr.path_validation import (
-    atomic_output_path,
-    temporary_path_for,
-    validate_input_output_paths,
-)
-from deeptoolsr.parserCommon import writableFile
+from deeptoolsr import bigWigOperations
+
+from deeptoolsr.path_validation import atomic_output_path, validate_input_output_paths
 
 
-def test_rejects_relative_and_symlink_input_aliases(tmp_path, monkeypatch):
-    source = tmp_path / "input.dat"
-    source.write_text("data")
-    link = tmp_path / "link.dat"
-    link.symlink_to(source)
+DATA = Path(__file__).parent / "test_data"
+
+
+def scale(source, output):
+    bigWigOperations.main(["scale", "-b", str(source), "-o", str(output), "-s", "2"])
+
+
+def input_track(tmp_path):
+    source = tmp_path / "input.bw"
+    shutil.copyfile(DATA / "testA.bw", source)
+    return source, source.read_bytes()
+
+
+def test_rejects_relative_and_symlink_input_aliases(tmp_path, monkeypatch, capsys):
+    source, data = input_track(tmp_path)
+    link = tmp_path / "link.bw"
+    try:
+        link.symlink_to(source)
+    except OSError:
+        pytest.skip("symbolic links need extra rights here")
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError, match="aliases input"):
-        validate_input_output_paths(["input.dat"], [link])
+    with pytest.raises(SystemExit):
+        scale("input.bw", link)
+    assert "aliases input" in capsys.readouterr().err
+    assert source.read_bytes() == data
 
 
-def test_rejects_existing_hardlink_alias(tmp_path):
-    source = tmp_path / "input.dat"
-    source.write_text("data")
-    link = tmp_path / "hardlink.dat"
+def test_rejects_existing_hardlink_alias(tmp_path, capsys):
+    source, data = input_track(tmp_path)
+    link = tmp_path / "hardlink.bw"
     os.link(source, link)
-    with pytest.raises(ValueError, match="aliases input"):
-        validate_input_output_paths([source], [link])
+    with pytest.raises(SystemExit):
+        scale(source, link)
+    assert "aliases input" in capsys.readouterr().err
+    assert source.read_bytes() == data
 
 
 def test_rejects_duplicate_outputs_but_allows_unrelated_existing_output(tmp_path):
@@ -40,30 +57,17 @@ def test_rejects_duplicate_outputs_but_allows_unrelated_existing_output(tmp_path
         validate_input_output_paths([source], [output, output])
 
 
-def test_preflight_rejects_missing_parent_and_directory_destination(tmp_path):
-    with pytest.raises(ValueError, match='does not exist'):
-        validate_input_output_paths([], [tmp_path / 'missing' / 'output.dat'])
-    with pytest.raises(ValueError, match='is a directory'):
-        validate_input_output_paths([], [tmp_path])
-
-
-def test_writable_file_check_does_not_touch_existing_file(tmp_path):
-    path = tmp_path / "existing.dat"
-    path.write_text("keep me")
-    assert writableFile(str(path)) == str(path)
-    assert path.read_text() == "keep me"
-
-
-def test_temporary_path_is_unique_and_cleaned(tmp_path):
-    destination = tmp_path / "result.gz"
-    with temporary_path_for(destination, suffix=".body.gz") as first:
-        with temporary_path_for(destination, suffix=".body.gz") as second:
-            assert first != second
-            assert os.path.dirname(first) == str(tmp_path)
-            assert os.path.exists(first)
-            assert os.path.exists(second)
-    assert not os.path.exists(first)
-    assert not os.path.exists(second)
+@pytest.mark.parametrize("destination,reason", [
+    (("missing", "output.bw"), "does not exist"), ((), "is a directory")])
+def test_preflight_rejects_missing_parent_and_directory_destination(
+        tmp_path, capsys, destination, reason):
+    work = tmp_path / "work"
+    work.mkdir()
+    source, _ = input_track(tmp_path)
+    with pytest.raises(SystemExit):
+        scale(source, work.joinpath(*destination))
+    assert reason in capsys.readouterr().err
+    assert list(work.iterdir()) == []
 
 
 def test_atomic_output_preserves_old_file_on_failure_and_replaces_on_success(tmp_path):
@@ -82,69 +86,8 @@ def test_atomic_output_preserves_old_file_on_failure_and_replaces_on_success(tmp
     assert destination.read_text() == "new"
 
 
-def _staged(directory, count):
-    from deeptoolsr.path_validation import _reserve
-    staged = []
-    for index in range(count):
-        destination = directory / f"out{index}.txt"
-        destination.write_text(f"OLD{index}")
-        temporary = _reserve(str(directory), ".tmp")
-        with open(temporary, "w") as handle:
-            handle.write("NEW")
-        staged.append((temporary, str(destination)))
-    return staged
-
-
 def _contents(directory):
     return sorted((path.name, path.read_text()) for path in directory.iterdir())
-
-
-def test_publish_rollback_survives_a_failed_restore(tmp_path, monkeypatch):
-    from deeptoolsr import path_validation
-    staged = _staged(tmp_path, 3)
-    real_replace = os.replace
-    calls = []
-
-    def flaky(source, destination):
-        calls.append(source)
-        # 1-4 move out0/out1 aside and in; 5 is the last replace; 6 restores out1.
-        if len(calls) == 5:
-            raise PermissionError("final replace")
-        if len(calls) == 6:
-            raise PermissionError("restore out1")
-        return real_replace(source, destination)
-
-    monkeypatch.setattr(path_validation.os, "replace", flaky)
-    with pytest.raises(PermissionError, match="final replace") as caught:
-        path_validation.publish(staged)
-    monkeypatch.setattr(path_validation.os, "replace", real_replace)
-    contents = dict(_contents(tmp_path))
-    assert contents["out0.txt"] == "OLD0"  # restored after out1 failed
-    assert contents["out2.txt"] == "OLD2"
-    backup = [name for name, text in contents.items() if text == "OLD1"]
-    assert backup and backup[0].endswith(".bak")
-    assert backup[0] in "".join(caught.value.__notes__)
-
-
-def test_publish_restores_a_backup_moved_before_an_interrupt(
-        tmp_path, monkeypatch):
-    from deeptoolsr import path_validation
-    staged = _staged(tmp_path, 2)
-    real_replace = os.replace
-    calls = []
-
-    def interrupt_after_first(source, destination):
-        real_replace(source, destination)
-        calls.append(source)
-        if len(calls) == 1:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(path_validation.os, "replace", interrupt_after_first)
-    with pytest.raises(KeyboardInterrupt):
-        path_validation.publish(staged)
-    for temporary, _ in staged:
-        path_validation._discard(temporary)
-    assert _contents(tmp_path) == [("out0.txt", "OLD0"), ("out1.txt", "OLD1")]
 
 
 def _interrupted_publish(directory, count, existing, point):

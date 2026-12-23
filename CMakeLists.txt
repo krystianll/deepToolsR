@@ -64,6 +64,7 @@ set(LIBBIGWIG_SOURCES
     cpp/libBigWig/io.c)
 pybind11_add_module(_compute_matrix_native
     cpp/compute_matrix_native.cpp
+    cpp/region_signal.cpp
     ${LIBBIGWIG_SOURCES})
 target_compile_features(_compute_matrix_native PRIVATE cxx_std_17)
 target_include_directories(_compute_matrix_native PRIVATE cpp ${LIBDEFLATE_INCLUDE_DIR})
@@ -174,7 +175,8 @@ pybind11_add_module(_coverage cpp/coverage.cpp ${LIBBIGWIG_SOURCES})
 add_dependencies(_coverage htslib_ep)
 target_compile_features(_coverage PRIVATE cxx_std_17)
 target_include_directories(_coverage PRIVATE cpp ${HTSLIB_INCLUDE_DIR} ${LIBDEFLATE_INCLUDE_DIR})
-target_compile_definitions(_coverage PRIVATE NOCURL)
+# On Windows, the file-offset width of htslib's config.h above.
+target_compile_definitions(_coverage PRIVATE NOCURL $<$<BOOL:${WIN32}>:_FILE_OFFSET_BITS=64>)
 target_link_libraries(_coverage PRIVATE
     ${HTSLIB_STATIC} libdeflate_static ZLIB::ZLIB Threads::Threads m)
 

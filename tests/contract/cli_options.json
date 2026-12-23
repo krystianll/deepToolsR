@@ -2527,6 +2527,19 @@
           },
           {
             "flags": [
+              "--reciprocalRatio"
+            ],
+            "dest": "pipeline",
+            "default": "None",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
               "--pseudocount"
             ],
             "dest": "pseudocount",
@@ -2583,6 +2596,19 @@
             "nargs": null,
             "type": null,
             "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--zeroAsMissingData"
+            ],
+            "dest": "zeroAsMissingData",
+            "default": "False",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "_StoreTrueAction",
             "required": false,
             "mutex_group": null
           },
@@ -3873,7 +3899,8 @@
           "png",
           "pdf",
           "svg",
-          "eps"
+          "eps",
+          "pptx"
         ],
         "nargs": null,
         "type": null,
@@ -4825,7 +4852,8 @@
           "png",
           "pdf",
           "svg",
-          "eps"
+          "eps",
+          "pptx"
         ],
         "nargs": null,
         "type": null,
@@ -6270,7 +6298,8 @@
           "png",
           "pdf",
           "svg",
-          "eps"
+          "eps",
+          "pptx"
         ],
         "nargs": null,
         "type": null,
@@ -6556,6 +6585,22 @@
       },
       {
         "flags": [
+          "--edgeGaps"
+        ],
+        "dest": "edgeGaps",
+        "default": "'include'",
+        "choices": [
+          "include",
+          "deeptools"
+        ],
+        "nargs": null,
+        "type": null,
+        "action": "_StoreAction",
+        "required": false,
+        "mutex_group": null
+      },
+      {
+        "flags": [
           "--minMappingQuality"
         ],
         "dest": "minMappingQuality",
@@ -6703,19 +6748,6 @@
         "nargs": 0,
         "type": null,
         "action": "_StoreTrueAction",
-        "required": false,
-        "mutex_group": null
-      },
-      {
-        "flags": [
-          "--filterByOverlapHalo"
-        ],
-        "dest": "filterByOverlapHalo",
-        "default": "None",
-        "choices": null,
-        "nargs": null,
-        "type": "convert",
-        "action": "_StoreAction",
         "required": false,
         "mutex_group": null
       },
@@ -6897,7 +6929,9 @@
         "choices": [
           "info",
           "scale",
-          "merge"
+          "merge",
+          "compare",
+          "transform"
         ],
         "nargs": "A...",
         "type": null,
@@ -7223,6 +7257,589 @@
           }
         ],
         "subcommands": {}
+      },
+      "compare": {
+        "actions": [
+          {
+            "flags": [
+              "-h",
+              "--help"
+            ],
+            "dest": "help",
+            "default": "'==SUPPRESS=='",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "_HelpAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--config"
+            ],
+            "dest": "config",
+            "default": "'==SUPPRESS=='",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--bigwig1",
+              "-b1"
+            ],
+            "dest": "bigwig1",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": true,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--bigwig2",
+              "-b2"
+            ],
+            "dest": "bigwig2",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": true,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--outFileName",
+              "-o"
+            ],
+            "dest": "outFileName",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": true,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--operation"
+            ],
+            "dest": "operation",
+            "default": "'log2'",
+            "choices": [
+              "log2",
+              "ratio",
+              "reciprocal_ratio",
+              "subtract",
+              "add",
+              "mean",
+              "first",
+              "second"
+            ],
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--pseudocount"
+            ],
+            "dest": "pseudocount",
+            "default": "[1.0]",
+            "choices": null,
+            "nargs": "+",
+            "type": "finite_float",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--scaleFactors"
+            ],
+            "dest": "scaleFactors",
+            "default": "['1', '1']",
+            "choices": null,
+            "nargs": "+",
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--skipZeroOverZero"
+            ],
+            "dest": "skipZeroOverZero",
+            "default": "False",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "_StoreTrueAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--binSize",
+              "-bs"
+            ],
+            "dest": "binSize",
+            "default": "1",
+            "choices": null,
+            "nargs": null,
+            "type": "convert",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "-p",
+              "--numberOfProcessors"
+            ],
+            "dest": "numberOfProcessors",
+            "default": "'auto'",
+            "choices": null,
+            "nargs": null,
+            "type": "parse",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--outFileFormat",
+              "-of"
+            ],
+            "dest": "outFileFormat",
+            "default": "'bigwig'",
+            "choices": [
+              "bigwig",
+              "bedgraph"
+            ],
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--zoomLevels"
+            ],
+            "dest": "zoomLevels",
+            "default": "10",
+            "choices": null,
+            "nargs": null,
+            "type": "convert",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--compressionLevel"
+            ],
+            "dest": "compressionLevel",
+            "default": "-1",
+            "choices": null,
+            "nargs": null,
+            "type": "compression_level",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          }
+        ],
+        "subcommands": {}
+      },
+      "transform": {
+        "actions": [
+          {
+            "flags": [
+              "-h",
+              "--help"
+            ],
+            "dest": "help",
+            "default": "'==SUPPRESS=='",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "_HelpAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--config"
+            ],
+            "dest": "config",
+            "default": "'==SUPPRESS=='",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--bigwig",
+              "-b"
+            ],
+            "dest": "bigwig",
+            "default": "None",
+            "choices": null,
+            "nargs": "+",
+            "type": null,
+            "action": "_StoreAction",
+            "required": true,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--outFileName",
+              "-o"
+            ],
+            "dest": "outFileName",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": true,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--add"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": "+",
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--subtract"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": "+",
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--scale"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": "+",
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--smooth"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 1,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--log2"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--sum"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--mean"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--difference"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--ratio"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--log2FC"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--reciprocalRatio"
+            ],
+            "dest": "chain",
+            "default": "[]",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "TransformAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--pseudocount"
+            ],
+            "dest": "pseudocount",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--zeroHandling"
+            ],
+            "dest": "zeroHandling",
+            "default": "None",
+            "choices": [
+              "keep",
+              "any",
+              "both"
+            ],
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--missingDataAsZero"
+            ],
+            "dest": "missingDataAsZero",
+            "default": "False",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "_StoreTrueAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--zeroAsMissingData"
+            ],
+            "dest": "zeroAsMissingData",
+            "default": "False",
+            "choices": null,
+            "nargs": 0,
+            "type": null,
+            "action": "_StoreTrueAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--blackListFileName",
+              "-bl"
+            ],
+            "dest": "blackListFileName",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--whiteListFileName",
+              "-wl"
+            ],
+            "dest": "whiteListFileName",
+            "default": "None",
+            "choices": null,
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--averageTypeBins"
+            ],
+            "dest": "averageTypeBins",
+            "default": "'mean'",
+            "choices": [
+              "mean",
+              "median",
+              "min",
+              "max",
+              "sum"
+            ],
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--binSize",
+              "-bs"
+            ],
+            "dest": "binSize",
+            "default": "1",
+            "choices": null,
+            "nargs": null,
+            "type": "convert",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "-p",
+              "--numberOfProcessors"
+            ],
+            "dest": "numberOfProcessors",
+            "default": "'auto'",
+            "choices": null,
+            "nargs": null,
+            "type": "parse",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--outFileFormat",
+              "-of"
+            ],
+            "dest": "outFileFormat",
+            "default": "'bigwig'",
+            "choices": [
+              "bigwig",
+              "bedgraph"
+            ],
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--zoomLevels"
+            ],
+            "dest": "zoomLevels",
+            "default": "10",
+            "choices": null,
+            "nargs": null,
+            "type": "convert",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--compressionLevel"
+            ],
+            "dest": "compressionLevel",
+            "default": "-1",
+            "choices": null,
+            "nargs": null,
+            "type": "compression_level",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          }
+        ],
+        "subcommands": {}
       }
     }
   },
@@ -7420,6 +8037,50 @@
             ],
             "nargs": null,
             "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--pptxMerge"
+            ],
+            "dest": "pptxMerge",
+            "default": "'==SUPPRESS=='",
+            "choices": null,
+            "nargs": null,
+            "type": "_pptx_merge",
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--pptxMergeScope"
+            ],
+            "dest": "pptxMergeScope",
+            "default": "'==SUPPRESS=='",
+            "choices": [
+              "group",
+              "touching",
+              "figure",
+              "default"
+            ],
+            "nargs": null,
+            "type": null,
+            "action": "_StoreAction",
+            "required": false,
+            "mutex_group": null
+          },
+          {
+            "flags": [
+              "--pptxPrecision"
+            ],
+            "dest": "pptxPrecision",
+            "default": "'==SUPPRESS=='",
+            "choices": null,
+            "nargs": null,
+            "type": "_pptx_precision",
             "action": "_StoreAction",
             "required": false,
             "mutex_group": null

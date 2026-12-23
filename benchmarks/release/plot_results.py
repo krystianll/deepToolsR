@@ -22,6 +22,10 @@ INK, INK2, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 GROUPS = {"bamcov_chip": "bamCoverage, ChIP-seq (28.4 M reads, CPM)",
           "bamcov_chip_cram": "bamCoverage, ChIP-seq as CRAM (CPM), with and without external reference",
           "rna": "bamCoverage, stranded RNA, both strands (70.8 M alignments)",
+          "collapse": "bamCoverage, PRO-seq 3' ends (collapsed reads), both strands (ENCODE)",
+          "fragments": "bamCoverage, ATAC-seq fragments, --extendReads (ENCODE)",
+          "chip_extend": "bamCoverage, ChIP-seq reads extended to 200 bp (CPM)",
+          "chip_blacklist": "bamCoverage, ChIP-seq with the ENCODE blacklist (RPKM)",
           "matrix": "computeMatrix, POINT-seq bigWigs, binSize 10",
           "matrix_stranded": "computeMatrix, stranded (one run vs + / - runs and rbind)",
           "plot": "plotHeatmap / plotProfile"}
@@ -31,6 +35,9 @@ PANEL = {"bamCoverage ChIP bs50": "binSize 50", "bamCoverage ChIP bs1": "binSize
          "bamCoverage ChIP CRAM noref bs50": "embedded-ref CRAM, binSize 50",
          "bamCoverage ChIP CRAM noref bs1": "embedded-ref CRAM, binSize 1",
          "RNA stranded bs10": "binSize 10", "RNA stranded bs1": "binSize 1",
+         "PRO-seq 3' ends, both strands, bs1": "binSize 1",
+         "ATAC-seq fragments bs1": "binSize 1", "ChIP --extendReads 200 bs1": "binSize 1",
+         "ChIP blacklist + RPKM bs1": "binSize 1",
          "small": "small: 3k genes, 1 sample", "medium": "medium: 10k genes, 1 sample",
          "big": "big: 20k genes, 4 samples"}
 SIZES = ("small", "medium", "big")

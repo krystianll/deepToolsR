@@ -8,7 +8,6 @@ import argparse
 from contextlib import ExitStack
 import sys
 import copy
-import re
 import gzip
 import json
 import shutil
@@ -20,6 +19,7 @@ from deeptoolsr.region_provenance import (
 from deeptoolsr.cli_errors import concise_cli_errors
 from deeptoolsr.native_path import native_path
 from deeptoolsr.regions import load_regions
+from deeptoolsr.transform_common import Pseudocount, TransformAction
 from deeptoolsr.numeric_validation import (
     CompatibilityRule,
     finite_float,
@@ -37,15 +37,6 @@ from deeptoolsr.matrix_file import (matrix_output_is_compressed,
                                     open_matrix_text, validated_matrix_rows)
 from deeptoolsr.matrix_validation import sample_parameter_values
 from deeptoolsr import _statistics
-
-
-class TransformAction(argparse.Action):
-    """Record transform operations in their command-line order."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        pipeline = getattr(namespace, self.dest, None) or []
-        pipeline.append((self.const, values))
-        setattr(namespace, self.dest, pipeline)
 
 
 def parse_arguments():
@@ -287,15 +278,21 @@ def transformArgs():
             ('--difference', 'difference', 'Subtract the second matrix from the first; requires exactly two.'),
             ('--ratio', 'ratio', 'Divide the first matrix by the second; requires exactly two.'),
             ('--log2FC', 'log2fc', 'Calculate log2 of first/second; requires exactly two.'),
+            ('--reciprocalRatio', 'reciprocal_ratio',
+             'Divide the first matrix by the second, then replace ratios below 1 '
+             'with -1/ratio; requires exactly two.'),
     ):
         operations.add_argument(option, dest='pipeline', action=TransformAction,
                                 const=name, nargs=0, help=help_text)
 
     settings = parser.add_argument_group('Transform settings')
     settings.add_argument('--pseudocount', default='0',
-                          help='Pseudocount for ratio and log2FC: a number or '
-                               'min/max-numerator/denominator, optionally divided '
-                               'by a number (for example min-denominator/2).')
+                          help='Pseudocount for ratio, log2FC and reciprocalRatio: an expression of '
+                               'numbers and min-numerator, max-numerator, '
+                               'min-denominator, max-denominator (the smallest or '
+                               'largest non-zero value of that matrix within each '
+                               'sample) with + - * / and parentheses, for example '
+                               'min-denominator/2.')
     settings.add_argument('--scaleUsing',
                           choices=['all', 'upstream', 'body', 'downstream'],
                           default='all',
@@ -310,6 +307,9 @@ def transformArgs():
                                'only when both inputs are zero. Zeroes are '
                                'checked after --missingDataAsZero and before '
                                'adding a pseudocount.')
+    settings.add_argument('--zeroAsMissingData', action='store_true',
+                          help='After the last operation, mask output bins '
+                               'that are exactly zero.')
     return parser
 
 
@@ -334,8 +334,9 @@ def relabelArgs():
     optional.add_argument('--setGroupLabel', nargs=2, action='append',
                           metavar=('SELECTOR', 'LABEL'), default=None,
                           help="Relabel a single group, leaving the rest unchanged. "
-                               "SELECTOR is a 1-based index or an exact current "
-                               "label (a name relabels every group with that name). "
+                               "SELECTOR is an exact current label (a name relabels every group with that name) "
+                               "or a 1-based position; '#N' is always position N, and a number that is also "
+                               "another group's name is refused. "
                                "Repeatable, e.g. --setGroupLabel 2 new --setGroupLabel old other.")
 
     optional.add_argument('--setSampleLabel', nargs=2, action='append',
@@ -357,11 +358,15 @@ def subsetArgs():
 
     optional.add_argument('--groups',
                           nargs='+',
-                          help="Groups to include, by exact name or 1-based index. If none are specified then all will be included.")
+                          help="Groups to include, in this order, by exact name or 1-based position; "
+                               "'#N' is always position N, and a number that is also another group's name is refused. "
+                               "If none are specified then all will be included.")
 
     optional.add_argument('--samples',
                           nargs='+',
-                          help="Samples to include, by exact name or 1-based index. If none are specified then all will be included.")
+                          help="Samples to include, in this order, by exact name or 1-based position; "
+                               "'#N' is always position N, and a number that is also another sample's name is refused. "
+                               "If none are specified then all will be included.")
 
     optional.add_argument('--mergeSameNamedGroups', action='store_true',
                           help='Merge groups with identical labels before '
@@ -408,8 +413,8 @@ def filterValuesArgs():
     optional.add_argument('--filterUsingSamples',
                           nargs='+',
                           default=None,
-                          help='Samples (exact names or 1-based indices) whose '
-                               'values gate the filter. The default is every sample.')
+                          help="Samples (exact names or 1-based positions; '#N' is always "
+                               "position N) whose values gate the filter. The default is every sample.")
 
     optional.add_argument('--filterUsingStatistic',
                           choices=list(_FILTER_STATISTICS),
@@ -624,11 +629,14 @@ def _header_sample_values(header, name):
     return sample_parameter_values(header.get(name, 0), name, sample_count)
 
 
+_STEP_OPTION = {'log2fc': 'log2FC', 'reciprocal_ratio': 'reciprocalRatio'}
+
+
 def validateTransformHeaders(headers, paths, pipeline, outputs, scale_using,
                              blind=False):
     """Preflight an ordered transform using computeMatrix headers only."""
     current = list(zip(headers, paths))
-    combining = {'sum', 'mean', 'difference', 'ratio', 'log2fc'}
+    combining = {'sum', 'mean', 'difference', 'ratio', 'log2fc', 'reciprocal_ratio'}
     locus_fields = ('upstream', 'body', 'downstream',
                     'unscaled 5 prime', 'unscaled 3 prime', 'bin size', 'ref point')
 
@@ -656,7 +664,7 @@ def validateTransformHeaders(headers, paths, pipeline, outputs, scale_using,
             raise ValueError(
                 '--{} requires compatible matrix subdimensions and locus sizes; '
                 "'{}' differs from {}".format(
-                    'log2FC' if operation == 'log2fc' else operation,
+                    _STEP_OPTION.get(operation, operation),
                     first_path, '; '.join(problems)))
 
     for operation, values in pipeline:
@@ -682,10 +690,11 @@ def validateTransformHeaders(headers, paths, pipeline, outputs, scale_using,
                             "Invalid --scale value '{}'; expected a finite number "
                             "or row statistic".format(factor))
         elif operation in combining:
-            required = 2 if operation in ('difference', 'ratio', 'log2fc') else None
+            required = 2 if operation in ('difference', 'ratio', 'log2fc',
+                                          'reciprocal_ratio') else None
             if required is not None and count != required:
                 raise ValueError('--{} requires exactly two current matrices; {} remain'.format(
-                    'log2FC' if operation == 'log2fc' else operation, count))
+                    _STEP_OPTION.get(operation, operation), count))
             if required is None and count < 2:
                 raise ValueError('--{} requires at least two current matrices'.format(operation))
             require_compatible(current, operation)
@@ -799,31 +808,6 @@ def _values_for_matrices(values, matrix_count, operation, numeric=False):
     return values
 
 
-_DATA_PSEUDOCOUNT = re.compile(
-    r'(min|max)-(numerator|denominator)(?:/(.+))?', re.IGNORECASE)
-
-
-def validate_pseudocount_specification(specification):
-    """Validate a literal or data-derived pseudocount before reading inputs."""
-    try:
-        return ('literal', float32_finite(specification), None)
-    except argparse.ArgumentTypeError:
-        pass
-    match = _DATA_PSEUDOCOUNT.fullmatch(str(specification))
-    if not match:
-        raise ValueError(
-            "Invalid pseudocount '{}'; use a number or, for example, "
-            "min-denominator/2".format(specification))
-    extreme, source, divisor_text = match.groups()
-    try:
-        divisor = finite_float(divisor_text) if divisor_text is not None else 1.0
-    except argparse.ArgumentTypeError as error:
-        raise ValueError(str(error))
-    if divisor == 0:
-        raise ValueError('The pseudocount divisor cannot be zero')
-    return (extreme.lower(), source.lower(), divisor)
-
-
 def _sample_parameter(matrix, name, sample_index):
     value = matrix.header.parameters.get(name, 0)
     if isinstance(value, list):
@@ -895,20 +879,16 @@ def resolvePseudocounts(specification, numerator, denominator,
     (for example ``min-denominator/2``) are calculated independently within
     each sample's columns, excluding masked, non-finite, and zero values.
     """
-    sample_count = len(sample_boundaries) - 1
-    extreme, source, divisor = validate_pseudocount_specification(specification)
-    if extreme == 'literal':
-        return [source] * sample_count
-    mat = numerator if source == 'numerator' else denominator
+    expression = Pseudocount(specification)
     ans = []
     for start, end in zip(sample_boundaries[:-1], sample_boundaries[1:]):
-        data = kernels.buffers(mat)
-        value = kernels._statistics.nonzero_extreme(
-            data, extreme == 'max', col_range=(start, end))
-        try:
-            ans.append(float32_finite(value / divisor))
-        except argparse.ArgumentTypeError as error:
-            raise ValueError(str(error))
+        terms = {}
+        for term in expression.terms:
+            extreme, source = term.split('-')
+            terms[term] = kernels._statistics.nonzero_extreme(
+                kernels.buffers(numerator if source == 'numerator' else denominator),
+                extreme == 'max', col_range=(start, end))
+        ans.append(expression.value(terms))
     return ans
 
 
@@ -929,7 +909,7 @@ def transformMatrices(args):
         owned.values = _to_float32_nan(owned.values, procs)
         matrices.append(owned)
 
-    combining = {'sum', 'mean', 'difference', 'ratio', 'log2fc'}
+    combining = {'sum', 'mean', 'difference', 'ratio', 'log2fc', 'reciprocal_ratio'}
     if any(operation in combining for operation, _values in pipeline) and not args.blind:
         _align_transform_matrices(matrices, args.matrixFile)
     if args.missingDataAsZero:
@@ -938,7 +918,7 @@ def transformMatrices(args):
 
     unary = {'add', 'subtract_value', 'scale', 'log2'}
     reductions = {'sum', 'mean'}
-    binary = {'difference', 'ratio', 'log2fc'}
+    binary = {'difference', 'ratio', 'log2fc', 'reciprocal_ratio'}
     history = []
     for operation, values in pipeline:
         history.append([operation, values])
@@ -981,7 +961,7 @@ def transformMatrices(args):
         if operation in binary:
             if len(matrices) != 2:
                 raise ValueError('--{} requires exactly two current matrices; {} remain'.format(
-                    'log2FC' if operation == 'log2fc' else operation,
+                    _STEP_OPTION.get(operation, operation),
                     len(matrices)))
             numerator = matrices[0].values    # becomes the result in place
             denominator = matrices[1].values
@@ -999,11 +979,17 @@ def transformMatrices(args):
                         "expected {} values, got {}".format(
                             len(sample_boundaries) - 1, len(pseudocounts)))
 
-            op_code = {'difference': 0, 'ratio': 1, 'log2fc': 2}[operation]
+            op_code = {'difference': 0, 'ratio': 1, 'log2fc': 2,
+                       'reciprocal_ratio': 3}[operation]
             native.binary_combine(
                 numerator, denominator, [int(x) for x in sample_boundaries],
                 [float(pc) for pc in pseudocounts], op_code, zero_mode, procs)
             matrices = [matrices[0]]
+
+    if args.zeroAsMissingData:
+        history.append(['zeroAsMissingData', True])
+        for owned in matrices:
+            native.zero_to_nan(owned.values, procs)
 
     if len(args.outFileName) != len(matrices):
         raise ValueError(
@@ -1025,25 +1011,36 @@ def transformMatrices(args):
 
 
 def resolveLabels(values, labels, kind):
-    """Resolve exact labels or 1-based indices, preserving requested order."""
+    """Resolve exact labels or 1-based positions, preserving requested order.
+
+    '#N' is always position N. A plain value is a label (every entry with
+    that label) or else a position; a value that is a label and also a
+    position meaning something else is refused, pointing to '#N'."""
     if values is None:
         return list(range(len(labels)))
     resolved = []
     for value in values:
-        if value in labels:
-            # A name selects all identically named entries. Use an index when
-            # only one of several duplicate labels is desired.
-            resolved.extend(idx for idx, label in enumerate(labels)
-                            if label == value)
+        if value.startswith('#') and value[1:].isdecimal():
+            idx = int(value[1:]) - 1
+            if not 0 <= idx < len(labels):
+                sys.exit("Error: {} position '{}' is out of range: there are {} {}s\n".format(
+                    kind, value, len(labels), kind))
+            resolved.append(idx)
             continue
-        try:
-            idx = int(value) - 1
-        except ValueError:
-            idx = -1
-        if idx < 0 or idx >= len(labels):
-            sys.exit("Error: '{}' is not a valid {} name or 1-based index\n".format(
-                value, kind))
-        resolved.append(idx)
+        named = [idx for idx, label in enumerate(labels) if label == value]
+        position = int(value) - 1 if value.isdecimal() else -1
+        if named and 0 <= position < len(labels) and named != [position]:
+            sys.exit("Error: '{0}' is both a {1} name and {1} position {0}; "
+                     "write '#{0}' for the position\n".format(value, kind))
+        if named:
+            # A name selects all identically named entries. Use '#N' when
+            # only one of several duplicate labels is desired.
+            resolved.extend(named)
+            continue
+        if not 0 <= position < len(labels):
+            sys.exit("Error: '{}' is not a valid {} name or 1-based position "
+                     "(#N is always position N)\n".format(value, kind))
+        resolved.append(position)
     return resolved
 
 
@@ -1688,9 +1685,10 @@ def main(args=None):
     if args.command == 'transform':
         row_statistics = {'row-sum', 'row-max', 'row-min', 'row-mean'}
         operations = [operation for operation, _values in args.pipeline or []]
-        has_ratio = any(operation in ('ratio', 'log2fc')
+        has_ratio = any(operation in ('ratio', 'log2fc', 'reciprocal_ratio')
                         for operation in operations)
-        has_binary = any(operation in ('difference', 'ratio', 'log2fc')
+        has_binary = any(operation in ('difference', 'ratio', 'log2fc',
+                                       'reciprocal_ratio')
                          for operation in operations)
         has_row_scale = any(
             operation == 'scale' and any(value in row_statistics
@@ -1700,13 +1698,13 @@ def main(args=None):
             CompatibilityRule(
                 lambda _ns, opts: not has_ratio and
                 option_was_supplied(opts, '--pseudocount'),
-                '--pseudocount is unused without --ratio or --log2FC',
+                '--pseudocount is unused without --ratio, --log2FC or --reciprocalRatio',
                 'warning'),
             CompatibilityRule(
                 lambda _ns, opts: not has_binary and
                 option_was_supplied(opts, '--zeroHandling'),
-                '--zeroHandling is unused without --difference, --ratio, or '
-                '--log2FC', 'warning'),
+                '--zeroHandling is unused without --difference, --ratio, --log2FC or '
+                '--reciprocalRatio', 'warning'),
             CompatibilityRule(
                 lambda _ns, opts: not has_row_scale and
                 option_was_supplied(opts, '--scaleUsing'),
@@ -1722,7 +1720,7 @@ def main(args=None):
                     for value in values:
                         if value not in row_statistics:
                             float32_finite(value)
-            validate_pseudocount_specification(args.pseudocount)
+            Pseudocount(args.pseudocount)
         except (argparse.ArgumentTypeError, ValueError) as error:
             parser.error(str(error))
 

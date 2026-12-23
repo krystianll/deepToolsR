@@ -5,7 +5,6 @@
 #include <math.h>
 #include "bigWig.h"
 #include "bwCommon.h"
-#include <libdeflate.h>  /* deepToolsR: fast block compression */
 
 /// @cond SKIP
 struct val_t {
@@ -74,14 +73,8 @@ int bwCreateHdr(bigWigFile_t *fp, int32_t maxZooms) {
 
     //Allocate the writeBuffer buffers
     fp->writeBuffer->compressPsz = compressBound(hdr->bufSize);
-    { //deepToolsR: libdeflate's zlib bound can exceed zlib's; size for the max
-        size_t ld = libdeflate_zlib_compress_bound(NULL, hdr->bufSize);
-        if(ld > fp->writeBuffer->compressPsz) fp->writeBuffer->compressPsz = ld;
-    }
     fp->writeBuffer->compressP = malloc(fp->writeBuffer->compressPsz);
     if(!fp->writeBuffer->compressP) return 3;
-    fp->writeBuffer->compressLevel = Z_DEFAULT_COMPRESSION; //deepToolsR: overridable
-    fp->writeBuffer->compressor = NULL; //deepToolsR: libdeflate compressor (lazy)
     fp->writeBuffer->p = calloc(1,hdr->bufSize);
     if(!fp->writeBuffer->p) return 4;
 
@@ -347,31 +340,35 @@ static int flushBuffer(bigWigFile_t *fp) {
     }
     if(!memcpy((char*)wb->p+22, &nItems, sizeof(uint16_t))) return 8;
 
-    if(sz) {
-        //compress
-        //deepToolsR: libdeflate zlib compression (2-3x faster than zlib).
-        if(!wb->compressor) {
-            int lvl = wb->compressLevel < 0 ? 6 : (wb->compressLevel > 12 ? 12 : wb->compressLevel);
-            wb->compressor = libdeflate_alloc_compressor(lvl);
-            if(!wb->compressor) return 9;
-        }
-        sz = libdeflate_zlib_compress((struct libdeflate_compressor*)wb->compressor,
-                                      wb->p, wb->l, wb->compressP, wb->compressPsz);
-        if(sz == 0) return 9;
-
-        //write the data to disk
-        if(fwrite(wb->compressP, sizeof(uint8_t), sz, fp->URL->x.fp) != sz) return 10;
-    } else {
-        sz = wb->l;
-        if(fwrite(wb->p, sizeof(uint8_t), wb->l, fp->URL->x.fp) != wb->l) return 10;
+    if(wb->blockSink) { //deepToolsR: the caller compresses and writes the block
+        if(wb->blockSink(wb->blockSinkCtx, (const uint8_t*)wb->p, wb->l, wb->tid, wb->start, wb->end)) return 9;
+        wb->l = 24;
+        return 0;
     }
 
-    //Add an entry into the index
-    if(addIndexEntry(fp, wb->tid, wb->tid, wb->start, wb->end, bwTell(fp)-sz, sz)) return 11;
+    if(sz) {
+        //compress
+        if(compress(wb->compressP, &sz, wb->p, wb->l) != Z_OK) return 9;
+        if(bwWriteBlock(fp, wb->tid, wb->start, wb->end, wb->compressP, sz)) return 10;
+    } else {
+        if(bwWriteBlock(fp, wb->tid, wb->start, wb->end, wb->p, wb->l)) return 10;
+    }
 
-    wb->nBlocks++;
     wb->l = 24;
     return 0;
+}
+
+//deepToolsR: write one data block at the current position and index it
+int bwWriteBlock(bigWigFile_t *fp, uint32_t tid, uint32_t start, uint32_t end, const void *data, uint32_t size) {
+    if(fwrite(data, sizeof(uint8_t), size, fp->URL->x.fp) != size) return 1;
+    if(addIndexEntry(fp, tid, tid, start, end, bwTell(fp)-size, size)) return 2;
+    fp->writeBuffer->nBlocks++;
+    return 0;
+}
+
+void bwSetBlockSink(bigWigFile_t *fp, bwBlockSink_t sink, void *ctx) {
+    fp->writeBuffer->blockSink = sink;
+    fp->writeBuffer->blockSinkCtx = ctx;
 }
 
 static void updateStats(bigWigFile_t *fp, uint32_t span, float val) {
@@ -1294,6 +1291,8 @@ int bwFinalize(bigWigFile_t *fp) {
 
     //Flush the buffer
     if(flushBuffer(fp)) return 1; //Valgrind reports a problem here!
+    //deepToolsR: the block sink writes the blocks it still holds
+    if(fp->writeBuffer->blockSink && fp->writeBuffer->blockSink(fp->writeBuffer->blockSinkCtx, NULL, 0, 0, 0, 0)) return 1;
 
     //Update the data section with the number of blocks written
     if(fp->hdr) {

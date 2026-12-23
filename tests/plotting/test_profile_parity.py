@@ -3,7 +3,7 @@
 from matplotlib.colors import to_hex
 import pytest
 
-from tests.test_matrix_cells import _render
+from tests.helpers.matrix_render import render_matrix as _render
 
 
 def _profiles(result):

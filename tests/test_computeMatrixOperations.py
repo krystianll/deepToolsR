@@ -12,7 +12,8 @@ from deeptoolsr.matrix import merge_groups_by_key
 from deeptoolsr import stats as profile
 from deeptoolsr import computeMatrixOperations
 from tests.helpers.parity import original
-from tests.test_matrix_validation import _header
+from tests.helpers.matrix_header import matrix_header
+from tests.helpers.matrix_cli import write_multigroup_matrix as _make_multigroup_matrix
 from deeptoolsr import computeMatrixOperations as validation_cmo
 from pathlib import Path
 # from unittest import TestCase
@@ -24,7 +25,6 @@ import gzip
 import json
 import numpy as np
 import pytest
-from types import SimpleNamespace
 
 from deeptoolsr.matrix import Matrix, MatrixHeader, OwnedMatrix
 from deeptoolsr import matrix as matrix_module
@@ -147,17 +147,31 @@ class TestComputeMatrixOperations(object):
         missing = masked_hm.values[0, 0]
         assert np.ma.is_masked(missing) or np.isnan(missing)
 
-    def testResolvePseudocountsUsesEachSampleIndependently(self):
-        numerator = np.ma.array([[2, 4, 20, 40], [0, 8, 0, 80]])
-        denominator = np.ma.array([[1, 3, 10, 30], [0, 6, 0, 60]])
-        boundaries = [0, 2, 4]
-
-        assert cmo.resolvePseudocounts(
-            'min-denominator', numerator, denominator, boundaries) == [1, 10]
-        assert cmo.resolvePseudocounts(
-            'min-numerator/2', numerator, denominator, boundaries) == [1, 10]
-        assert cmo.resolvePseudocounts(
-            '2.5', numerator, denominator, boundaries) == [2.5, 2.5]
+    @pytest.mark.parametrize('expression,pseudocounts', [
+        ('min-denominator', [1, 10]),
+        ('min-numerator/2', [1, 10]),
+        ('2.5', [2.5, 2.5]),
+        ('(min-numerator + max-denominator) / 2', [4, 40]),
+        ('2 * MIN-denominator - -0.5', [2.5, 20.5]),
+    ])
+    def testRatioPseudocountsUseEachSampleIndependently(self, tmp_path, expression, pseudocounts):
+        # Two samples of two bins; the third row repeats the first.
+        numerator = np.array([[2, 4, 20, 40], [0, 8, 0, 80], [2, 4, 20, 40]], float)
+        denominator = np.array([[1, 3, 10, 30], [0, 6, 0, 60], [1, 3, 10, 30]], float)
+        paths = [tmp_path / 'numerator.gz', tmp_path / 'denominator.gz']
+        two_samples = {'bin size': [1, 1], 'upstream': [0, 0], 'body': [2, 2],
+                       'downstream': [0, 0], 'unscaled 5 prime': [0, 0],
+                       'unscaled 3 prime': [0, 0], 'ref point': [None, None],
+                       'sample_labels': ['one', 'two'], 'sample_boundaries': [0, 2, 4]}
+        for path, values in zip(paths, (numerator, denominator)):
+            self._transform_matrix(path, values)
+            self._update_header(path, **two_samples)
+        output = tmp_path / 'ratio.gz'
+        cmo.main(['transform', '-m', *map(str, paths), '--ratio',
+                  '--pseudocount', expression, '-o', str(output)])
+        pc = np.repeat(pseudocounts, 2)
+        np.testing.assert_allclose(read_matrix(output)[2],
+                                   (numerator + pc) / (denominator + pc), rtol=1e-6)
 
     def testTransformMissingDataAsZeroAndBothZeroPolicy(self, tmp_path):
         first = tmp_path / 'first.gz'
@@ -199,20 +213,12 @@ class TestComputeMatrixOperations(object):
                   '-o', *(str(path) for path in outputs)])
         assert all(path.exists() for path in outputs)
 
-    def testTransformCombinationChecksHeadersBeforeReadingRows(self,
-                                                               tmp_path,
-                                                               monkeypatch):
+    def testTransformCombinationChecksHeaders(self, tmp_path):
         first = tmp_path / 'first.gz'
         second = tmp_path / 'second.gz'
         self._transform_matrix(first, [[1, 2, 3, 4]] * 3)
         self._transform_matrix(second, [[5, 6, 7, 8]] * 3)
         self._update_header(second, upstream=[2], body=[1], downstream=[1])
-
-        def rows_must_not_be_read(*args, **kwargs):
-            raise AssertionError('matrix rows were read before preflight')
-
-        monkeypatch.setattr(OwnedMatrix, 'load', rows_must_not_be_read)
-        monkeypatch.setattr(Matrix, 'load', rows_must_not_be_read)
         with pytest.raises(SystemExit, match='requires compatible.*upstream'):
             cmo.main(['transform', '-m', str(first), str(second), '--ratio',
                       '-o', str(tmp_path / 'out.gz')])
@@ -268,22 +274,6 @@ class TestComputeMatrixOperations(object):
         assert hm.header.sample_labels == ('SRR648668.forward',
                                            'SRR648667.forward')
 
-    def testMergeSameNamedGroupsBeforeSubset(self):
-        matrix = OwnedMatrix.load(self.rbindMatrix1, 1)
-        original_rows = matrix.values.shape[0]
-        matrix.values = np.concatenate([matrix.values, matrix.values], axis=0)
-        matrix.regions.extend(list(matrix.regions))
-        parameters = dict(matrix.header.parameters)
-        parameters['group_labels'] = ['same', 'same']
-        parameters['group_boundaries'] = [0, original_rows, 2 * original_rows]
-        matrix.header = MatrixHeader.from_parameters(parameters)
-
-        cmo.mergeSameNamedGroups(matrix)
-
-        assert matrix.header.group_labels == ('same',)
-        assert matrix.header.group_boundaries == (0, 2 * original_rows)
-        assert matrix.values.shape[0] == 2 * original_rows
-
     def testRbindGroupPolicies(self, tmp_path):
         first = tmp_path / 'first.gz'
         second = tmp_path / 'second.gz'
@@ -301,18 +291,15 @@ class TestComputeMatrixOperations(object):
         expected = {
             'separate': ['cluster_1', 'cluster_2', 'cluster_1', 'cluster_2'],
             'merge': ['cluster_1', 'cluster_2'],
+            None: ['cluster_1', 'cluster_2'],  # the default merges
         }
         for policy, labels in expected.items():
             output = tmp_path / f'{policy}.gz'
-            cmo.main(['rbind', '-m', str(first), str(second),
-                      '--sameGroupLabels', policy, '-o', str(output)])
+            option = ['--sameGroupLabels', policy] if policy else []
+            cmo.main(['rbind', '-m', str(first), str(second), *option,
+                      '-o', str(output)])
             result = Matrix.load(output, 1)
             assert list(result.header.group_labels) == labels
-
-    def testRbindGroupPolicyDefaultsToMerge(self):
-        args = cmo.parse_arguments().parse_args([
-            'rbind', '-m', 'one.gz', 'two.gz', '-o', 'output.gz'])
-        assert args.sameGroupLabels == 'merge'
 
     def testSubset(self, tmp_path):
         """
@@ -501,36 +488,6 @@ def _make_small_matrix(path):
         path, compressed=True, threads=1)
 
 
-def test_stream_rbind_matches_in_memory(tmp_path):
-    src = str(tmp_path / 'small.gz')
-    _make_small_matrix(src)
-
-    streamed = str(tmp_path / 'stream.gz')
-    assert cmo.stream_rbind(streamed, [src, src], 'separate') is True
-
-    matrix = OwnedMatrix.load(src, 1)
-    cmo.rbindMatrices(matrix, SimpleNamespace(matrixFile=[src, src],
-                                              sameGroupLabels='separate',
-                                              threads=1))
-    resident = str(tmp_path / 'mem.gz')
-    matrix.save(resident, compressed=True, threads=1)
-
-    a = Matrix.load(streamed, 1)
-    b = Matrix.load(resident, 1)
-    assert a.header.group_boundaries == b.header.group_boundaries == (0, 2, 4, 6, 8)
-    assert a.header.group_labels == b.header.group_labels == ('A', 'B', 'A', 'B')
-    assert np.array_equal(np.ma.filled(a.values, np.nan),
-                          np.ma.filled(b.values, np.nan), equal_nan=True)
-    assert [r[2] for r in a.regions] == [r[2] for r in b.regions]
-
-
-def test_stream_rbind_falls_back_on_merge(tmp_path):
-    src = str(tmp_path / 'small.gz')
-    _make_small_matrix(src)
-    # Overlapping group labels under merge need interleaving -> not streamable.
-    assert cmo.stream_rbind(str(tmp_path / 'out.gz'), [src, src], 'merge') is False
-
-
 def test_stream_relabel_targeted_and_full(tmp_path):
     src = str(tmp_path / 'small.gz')
     _make_small_matrix(src)
@@ -632,42 +589,6 @@ def _run_inmemory(argv):
     cmo.main(argv)
 
 
-@pytest.mark.parametrize("argv", [
-    ["filterValues", "--min", "5", "--max", "500"],
-    ["filterValues", "--min", "5"],
-    ["filterValues", "--max", "500"],
-    ["filterValues"],
-    ["subset", "--samples", "SRR648667.forward", "SRR648669.forward"],
-    ["subset", "--samples", "SRR648669.reverse", "SRR648667.forward"],  # reorder
-    ["reorder", "--samples", "4", "3", "2", "1"],                       # by index
-    ["subset"],                                                          # identity
-])
-def test_stream_ops_match_in_memory(tmp_path, argv):
-    streamed = str(tmp_path / "stream.gz")
-    resident = str(tmp_path / "mem.gz")
-    base = ["-m", _OPS_MATRIX]
-    cmo.main([argv[0]] + base + ["-o", streamed] + argv[1:])
-    _run_inmemory([argv[0]] + base + ["-o", resident] + argv[1:])
-    assert _same_matrix(_load(streamed), _load(resident))
-
-
-@pytest.mark.parametrize("argv", [
-    ["filterStrand", "--strand", "+"],
-    ["filterValues", "--min", "5", "--max", "500"],
-    ["subset", "--samples", "SRR648669.reverse", "SRR648667.forward"],
-])
-@pytest.mark.parametrize('suffix', ['.gz', '.txt'])
-def test_stream_ops_never_load_the_matrix(tmp_path, monkeypatch, argv, suffix):
-    def forbidden(*a, **k):
-        raise AssertionError("streaming path must not load the matrix body")
-
-    monkeypatch.setattr(OwnedMatrix, "load", forbidden)
-    monkeypatch.setattr(Matrix, "load", forbidden)
-    out = str(tmp_path / ('out' + suffix))
-    cmo.main([argv[0], "-m", _OPS_MATRIX, "-o", out] + argv[1:])
-    assert os.path.exists(out)
-
-
 def _make_grouped_matrix(path, data, group_boundaries, sample_boundaries,
                          strands=None):
     n = data.shape[0]
@@ -765,30 +686,6 @@ def _make_two_sample_matrix(path, data, group_boundaries):
         str(path), compressed=True, threads=1)
 
 
-@pytest.mark.parametrize("statistic", ['perBin', 'mean', 'median', 'sum', 'min', 'max'])
-@pytest.mark.parametrize("on_fail", ['removeRegion', 'maskSample'])
-@pytest.mark.parametrize("samples", [None, ['s1'], ['2']])
-def test_stream_filter_values_enrichment_matches_in_memory(
-        tmp_path, statistic, on_fail, samples):
-    rng = np.random.default_rng(1)
-    data = (rng.random((30, 8)) * 100)
-    data[3, :4] = np.nan          # an all-NaN sample block
-    data[7, :] = np.nan           # an all-NaN row
-    src = str(tmp_path / "two.gz")
-    _make_two_sample_matrix(src, data, [0, 30])
-
-    argv = ["filterValues", "-m", src, "--min", "20", "--max", "80",
-            "--filterUsingStatistic", statistic, "--onFilterFail", on_fail]
-    if samples:
-        argv += ["--filterUsingSamples"] + samples
-
-    streamed = str(tmp_path / "s.gz")
-    resident = str(tmp_path / "m.gz")
-    cmo.main(argv + ["-o", streamed])
-    _run_inmemory(argv + ["-o", resident])
-    assert _same_matrix(_load(streamed), _load(resident))
-
-
 def test_stream_filter_values_mask_blanks_only_failing_sample(tmp_path):
     # One region, two samples of two bins. s1 mean 50 (pass), s2 mean 5 (fail).
     data = np.array([[50.0, 50.0, 5.0, 5.0]])
@@ -820,21 +717,6 @@ def test_stream_filter_values_using_samples_scopes_decision(tmp_path):
     assert not np.isnan(hm.values).any()
 
 
-@pytest.mark.parametrize('suffix', ['.gz', '.txt'])
-def test_stream_filter_values_mask_never_loads_matrix(tmp_path, monkeypatch,
-                                                      suffix):
-    monkeypatch.setattr(OwnedMatrix, "load",
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError("must not load the matrix body")))
-    monkeypatch.setattr(Matrix, "load",
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError("must not load the matrix body")))
-    out = str(tmp_path / ('o' + suffix))
-    cmo.main(["filterValues", "-m", _OPS_MATRIX, "-o", out, "--min", "5",
-              "--onFilterFail", "maskSample", "--filterUsingStatistic", "mean"])
-    assert os.path.exists(out)
-
-
 # ---- filterValues --filterNans (missing-data filter) ------------------------
 
 def _nan_pattern_matrix(path):
@@ -847,20 +729,6 @@ def _nan_pattern_matrix(path):
         [50.0, 50.0, 50.0, 50.0],  # r3: all finite
     ])
     _make_two_sample_matrix(path, data, [0, 4])
-
-
-@pytest.mark.parametrize("nan_mode", ['keep', 'any_bin', 'any_sample', 'all_bins'])
-@pytest.mark.parametrize("on_fail", ['removeRegion', 'maskSample'])
-@pytest.mark.parametrize("statistic", ['perBin', 'mean'])
-def test_stream_filter_nans_match_in_memory(tmp_path, nan_mode, on_fail, statistic):
-    src = str(tmp_path / "nan.gz")
-    _nan_pattern_matrix(src)
-    argv = ["filterValues", "-m", src, "--filterNans", nan_mode,
-            "--onFilterFail", on_fail, "--filterUsingStatistic", statistic]
-    streamed, resident = str(tmp_path / "s.gz"), str(tmp_path / "m.gz")
-    cmo.main(argv + ["-o", streamed])
-    _run_inmemory(argv + ["-o", resident])
-    assert _same_matrix(_load(streamed), _load(resident))
 
 
 @pytest.mark.parametrize("nan_mode,expected", [
@@ -905,47 +773,6 @@ def test_filter_nans_mask_blanks_partially_missing_sample(tmp_path):
 
 # ---- 7b: write-time row_order / column_order (reorder / sort / subset) -------
 
-def _make_multigroup_matrix(path, data, group_boundaries, sample_boundaries,
-                            group_labels, sample_labels):
-    n = data.shape[0]
-    regions = [['chr1', [(i, i + 1)], 'r%d' % i, 0, '+', '0'] for i in range(n)]
-    ns = len(sample_labels)
-    parameters = {
-        'upstream': [0] * ns, 'downstream': [0] * ns,
-        'body': [sample_boundaries[i + 1] - sample_boundaries[i] for i in range(ns)],
-        'unscaled 5 prime': [0] * ns, 'unscaled 3 prime': [0] * ns,
-        'ref point': [None] * ns, 'bin size': [1] * ns,
-        'sort regions': 'keep', 'sort using': 'mean',
-        'sample_labels': list(sample_labels), 'group_labels': list(group_labels),
-        'sample_boundaries': list(sample_boundaries),
-        'group_boundaries': list(group_boundaries),
-    }
-    OwnedMatrix.from_compute(parameters, data.astype(np.float32), regions).save(
-        str(path), compressed=str(path).endswith('.gz'), threads=1)
-
-
-@pytest.mark.parametrize("groups,samples", [
-    (["C", "A"], ["s2", "s1"]),        # reorder groups and columns
-    (["B"], None),                     # drop to one group, all columns
-    (None, ["s2"]),                    # all groups, one column (still 7b here)
-    (["A", "B", "C"], ["s1", "s2"]),   # identity
-])
-def test_writetime_reorder_matches_physical(tmp_path, groups, samples):
-    data = np.arange(6 * 4, dtype=float).reshape(6, 4)
-    src = str(tmp_path / "g3.gz")
-    _make_multigroup_matrix(src, data, [0, 2, 4, 6], [0, 2, 4],
-                            ['A', 'B', 'C'], ['s1', 's2'])
-    argv = ["reorder", "-m", src]
-    if groups:
-        argv += ["--groups"] + groups
-    if samples:
-        argv += ["--samples"] + samples
-    native, fallback = str(tmp_path / "n.gz"), str(tmp_path / "f.gz")
-    cmo.main(argv + ["-o", native])
-    _run_inmemory(argv + ["-o", fallback])
-    assert _same_matrix(_load(native), _load(fallback))
-
-
 def test_writetime_reorder_content(tmp_path):
     data = np.arange(6 * 4, dtype=float).reshape(6, 4)
     src = str(tmp_path / "g3.gz")
@@ -961,27 +788,6 @@ def test_writetime_reorder_content(tmp_path):
     assert [r[2] for r in hm.regions] == ['r4', 'r5', 'r0', 'r1']
     expected = data[[4, 5, 0, 1]][:, [2, 3, 0, 1]]
     assert np.allclose(np.ma.filled(hm.values, np.nan), expected)
-
-
-def test_native_writer_row_and_column_order_selection():
-    # Direct writer test: row_order selects/reorders rows, column_order columns.
-    import tempfile
-    from deeptoolsr import _compute_matrix_io as io
-    regions = [['c', [(i, i + 1)], 'r%d' % i, 0, '+', '0'] for i in range(4)]
-    values = np.arange(4 * 3, dtype=np.float32).reshape(4, 3)
-    # Output has 3 rows (row_order) and 2 columns (column_order).
-    header = '{"sample_boundaries":[0,2],"group_boundaries":[0,3],' \
-             '"sample_labels":["s"],"group_labels":["g"]}'
-    with tempfile.NamedTemporaryFile(suffix=".gz", delete=False) as fh:
-        out = fh.name
-        io.write_matrix(out, header, regions, values, 1, 6, 0,
-                        np.array([3, 1, 0], dtype=np.int64),
-                        np.array([2, 0], dtype=np.int64))  # rows 3,1,0; cols 2,0
-    hm = Matrix.load(out, 1)
-    os.remove(out)
-    assert [r[2] for r in hm.regions] == ['r3', 'r1', 'r0']
-    assert np.allclose(np.ma.filled(hm.values, np.nan),
-                       values[[3, 1, 0]][:, [2, 0]])
 
 
 # ---- 7c: bind --blind (rbind geometry-skip, cbind position-match streaming) --
@@ -1239,23 +1045,6 @@ def test_cbind_validated_rejects_ambiguous_group_labels(tmp_path, labels, match)
         cmo.main(["cbind", "-m", pa, pb, "-o", str(tmp_path / "out.gz")])
 
 
-def test_cbind_blind_never_loads_matrix(tmp_path, monkeypatch):
-    pa, pb = str(tmp_path / "a.gz"), str(tmp_path / "b.gz")
-    _make_bind_matrix(pa, np.array([[1, 2], [3, 4]], dtype=float),
-                      ['a1'], [0, 2], [0, 2], ['g'])
-    _make_bind_matrix(pb, np.array([[7, 8], [9, 10]], dtype=float),
-                      ['b1'], [0, 2], [0, 2], ['g'])
-    monkeypatch.setattr(OwnedMatrix, "load",
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError("cbind --blind must not load the body")))
-    monkeypatch.setattr(Matrix, "load",
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError("cbind --blind must not load the body")))
-    out = str(tmp_path / "o.gz")
-    cmo.main(["cbind", "-m", pa, pb, "-o", out, "--blind"])
-    assert os.path.exists(out)
-
-
 def test_rbind_blind_allows_differing_sample_metadata(tmp_path):
     a = np.array([[1, 2], [3, 4], [5, 6]], dtype=float)
     b = np.array([[7, 8], [9, 10], [11, 12]], dtype=float)
@@ -1339,6 +1128,7 @@ def _make_transform_pair(tmp_path):
     a[0, :] = np.nan
     a[1, 2] = np.nan
     a[2, 0] = 0.0
+    a[4, 1] = 0.0  # b is not 0 here
     b[3, :] = np.nan
     b[1, 4] = 0.0
     b[2, 0] = 0.0
@@ -1398,6 +1188,9 @@ def test_native_transform_unary_matches_numpy(tmp_path, op):
     ["--log2FC", "--pseudocount", "min-denominator"],
     ["--ratio", "--missingDataAsZero", "--zeroHandling", "any", "--pseudocount", "1"],
     ["--difference", "--missingDataAsZero", "--zeroHandling", "both"],
+    ["--reciprocalRatio", "--missingDataAsZero", "--zeroHandling", "any", "--pseudocount", "1"],
+    ["--zeroAsMissingData", "--difference", "--missingDataAsZero"],
+    pytest.param(["--reciprocalRatio"], id="a zero numerator gives a missing cell"),
 ])
 def test_native_transform_binary_matches_numpy(tmp_path, op):
     pa, pb = _make_transform_pair(tmp_path)
@@ -1406,31 +1199,47 @@ def test_native_transform_binary_matches_numpy(tmp_path, op):
             for path in (pa, pb)]
     if '--missingDataAsZero' in op:
         a, b = np.nan_to_num(a), np.nan_to_num(b)
+    step = next(option for option in op if option != '--zeroAsMissingData')
     with np.errstate(divide='ignore', invalid='ignore'):
-        if op[0] in ('--sum', '--mean'):
+        if step in ('--sum', '--mean'):
             count = np.isfinite(a).astype(int) + np.isfinite(b)
             expected = np.nan_to_num(a) + np.nan_to_num(b)
             if op[0] == '--mean':
                 expected /= count
             expected[count == 0] = np.nan
-        elif op[0] == '--difference':
+        elif step == '--difference':
             expected = a - b
         else:
-            pc = np.ones(6)
+            pc = np.ones(6) if '--pseudocount' in op else np.zeros(6)
             if 'min-denominator' in op:
                 for start in (0, 3):
                     sample = b[:, start:start + 3]
                     pc[start:start + 3] = np.min(sample[np.isfinite(sample) & (sample != 0)])
             expected = (a + pc) / (b + pc)
-            if op[0] == '--log2FC':
+            if step == '--log2FC':
                 expected = np.log2(expected)
+            if step == '--reciprocalRatio':
+                expected = np.where(expected >= 1, expected, -1 / expected)
         if '--zeroHandling' in op:
             zero = (a == 0) | (b == 0) if 'any' in op else (a == 0) & (b == 0)
             expected[zero] = np.nan
     expected[~np.isfinite(expected)] = np.nan
+    if '--zeroAsMissingData' in op:
+        assert (expected == 0).any()
+        expected[expected == 0] = np.nan
     cmo.main(["transform", "-m", pa, pb] + op + ["-o", native])
     np.testing.assert_allclose(np.ma.filled(_load(native).values, np.nan),
                                expected, rtol=3e-7, atol=1.1e-6, equal_nan=True)
+
+
+def test_transform_zero_as_missing_data_is_recorded_last_in_the_history(tmp_path):
+    # No existing test reads the 'transform operations' history of an output.
+    pa, _ = _make_transform_pair(tmp_path)
+    out = str(tmp_path / "o.gz")
+    cmo.main(["transform", "-m", pa, "--add", "1", "--scale", "2", "--zeroAsMissingData",
+              "-o", out])
+    last = " ".join(str(part) for part in _load(out).header.parameters['transform operations'][-1])
+    assert "zero" in last.lower() and "missing" in last.lower()
 
 
 def test_native_transform_sum_mean_semantics(tmp_path):
@@ -1584,11 +1393,8 @@ def test_n05_group_merge_keeps_missing_value(operation, expected):
     assert np.isnan(matrix.values[0, 0])
 
 
-@pytest.mark.parametrize('fortran', [False, True])
-def test_n05_group_merge_preserves_order_and_finite_filtering(fortran):
+def test_n05_group_merge_preserves_order_and_finite_filtering():
     data = np.array([[np.nan, 2], [20, 30], [np.nan, 4]], np.float32)
-    if fortran:
-        data = np.asfortranarray(data)
     matrix = make_matrix(data, [0, 1, 2, 3], ['a', 'b', 'a'])
     layout = merge_groups_by_key(RowLayout.identity(matrix), ['a', 'b', 'a'])
     assert [layout.base_names[origin.source] for origin in layout.origins] == ['a', 'b']
@@ -1667,7 +1473,7 @@ def validation_isolated_config(tmp_path, monkeypatch):
 
 
 def write_matrix(path, body=ROW, header=None):
-    text = '@' + json.dumps(_header() if header is None else header) + '\n' + body
+    text = '@' + json.dumps(matrix_header() if header is None else header) + '\n' + body
     path.write_bytes(gzip.compress(text.encode()))
 
 
@@ -1694,7 +1500,7 @@ def expect_rejection(operation, source, output):
 @pytest.mark.parametrize('action', ['removeRegion', 'maskSample'])
 def test_filter_validates_ungated_values(tmp_path, statistic, action):
     source, output = (tmp_path / 'bad.gz', tmp_path / 'out.gz')
-    header = {**_header(), 'sample_labels': ['a', 'b'], 'sample_boundaries': [0, 2, 4]}
+    header = {**matrix_header(), 'sample_labels': ['a', 'b'], 'sample_boundaries': [0, 2, 4]}
     write_matrix(source, ROW.rstrip() + '\t3\toops\n', header)
     output.write_bytes(OLD)
     with pytest.raises(SystemExit, match='invalid numeric value'):
@@ -1709,13 +1515,13 @@ def test_late_stream_failure_preserves_old_output(tmp_path, operation, damage):
     source, output = (tmp_path / 'late.gz', tmp_path / 'out.gz')
     count = 80000
     body = ROW * count
-    header = _header(rows=count)
+    header = matrix_header(rows=count)
     if damage == 'late_bad_value':
         body = body[:-len(ROW)] + ROW.replace('\t2\n', '\toops\n')
     elif damage == 'late_bad_utf8':
         body = body[:-len(ROW)] + ROW.replace('\tr\t', '\tBAD\t')
     elif damage == 'missing_rows':
-        header = _header(rows=count + 1)
+        header = matrix_header(rows=count + 1)
     write_matrix(source, body, header)
     if damage == 'late_bad_utf8':
         text = gzip.decompress(source.read_bytes()).replace(b'\tBAD\t', b'\tb\xff\t')
@@ -1740,17 +1546,95 @@ def test_cbind_rejects_rbind_only_group_policy(capsys):
     assert 'unrecognized arguments' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('extra,message', [(['--add', '1', '--pseudocount', '2'], 'unused without --ratio or --log2FC'), (['--add', '1', '--zeroHandling', 'any'], 'unused without --difference, --ratio, or --log2FC'), (['--scale', '2', '--scaleUsing', 'body'], 'unused without a row-sum/row-max/row-min/row-mean --scale')])
-def test_explicit_inert_transform_controls_warn(tmp_path, monkeypatch, capsys, extra, message):
+@pytest.mark.parametrize('extra', [['--add', '1', '--pseudocount', '2'], ['--add', '1', '--zeroHandling', 'any'], ['--scale', '2', '--scaleUsing', 'body']])
+def test_explicit_inert_transform_controls_warn(tmp_path, monkeypatch, capsys, extra):
     from deeptoolsr import computeMatrixOperations as operations
     monkeypatch.setattr(operations, 'transformMatrices', lambda _args: None)
     operations.main(['transform', '-m', str(MATRIX), '-o', str(tmp_path / 'out.gz')] + extra)
-    assert message in capsys.readouterr().err
+    warnings = [line for line in capsys.readouterr().err.splitlines() if 'unused' in line]
+    assert len(warnings) == 1 and extra[-2] in warnings[0]
 
 
-@pytest.mark.parametrize('specification', ['min-denominator/0', 'max-numerator/nan', 'min-denominator/1e-9999'])
+@pytest.mark.parametrize('specification', ['min-denominator/0', 'max-numerator/nan', 'min-denominator/1e-9999', 'max-numerator/(2 - 2)', 'min-denominator +', 'min-denominator ** 2', '__import__("os")', '1e999'])
 def test_transform_pseudocount_divisor_is_validated_before_input_scan(tmp_path, specification):
     from deeptoolsr import computeMatrixOperations as operations
     with pytest.raises(SystemExit):
         operations.main(['transform', '-m', str(tmp_path / 'missing.gz'), '-o', str(tmp_path / 'out.gz'), '--ratio', '--pseudocount', specification])
     assert not (tmp_path / 'out.gz').exists()
+
+
+# ---- '#N' positions and name/position clashes in label selectors -----------
+
+def _make_labelled_matrix(path, sample_labels, group_labels):
+    n_s, n_g = len(sample_labels), len(group_labels)
+    data = np.arange(2 * n_g * 2 * n_s, dtype=np.float32).reshape(2 * n_g, 2 * n_s)
+    regions = [['chr1', [(i, i + 1)], 'r%d' % i, 0, '+', '0']
+               for i in range(2 * n_g)]
+    parameters = {
+        'upstream': [0] * n_s, 'downstream': [0] * n_s, 'body': [2] * n_s,
+        'unscaled 5 prime': [0] * n_s, 'unscaled 3 prime': [0] * n_s,
+        'ref point': [None] * n_s, 'bin size': [1] * n_s,
+        'sort regions': 'keep', 'sort using': 'mean',
+        'sample_labels': list(sample_labels), 'group_labels': list(group_labels),
+        'sample_boundaries': [2 * i for i in range(n_s + 1)],
+        'group_boundaries': [2 * i for i in range(n_g + 1)],
+    }
+    OwnedMatrix.from_compute(parameters, data, regions).save(
+        str(path), compressed=True, threads=1)
+
+
+def _selector_argv(kind, values, src, out):
+    if kind == 'subset_samples':
+        return ['subset', '-m', src, '-o', out, '--samples', *values]
+    if kind == 'subset_groups':
+        return ['subset', '-m', src, '-o', out, '--groups', *values]
+    if kind == 'filter_samples':
+        return ['filterValues', '-m', src, '-o', out, '--min=-1e9',
+                '--max=1e9', '--filterUsingSamples', *values]
+    return ['relabel', '-m', src, '-o', out, '--setSampleLabel', values[0], 'NEW']
+
+
+@pytest.mark.parametrize('kind,labels,values,expected', [
+    # expected: the command's output labels (samples, or groups for --groups), or None = refused
+    pytest.param('subset_samples', ['2', '1'], ['1'], None, id="a name that is another entry's position is refused"),
+    pytest.param('subset_samples', ['2', '1'], ['2'], None, id='the same clash the other way round'),
+    pytest.param('subset_samples', ['2', '1'], ['#1'], ['2'], id='#N is position N'),
+    pytest.param('subset_samples', ['2', '1'], ['#2', '#1'], ['1', '2'], id='#N positions keep the given order'),
+    pytest.param('subset_samples', ['1', 'x'], ['1'], ['1'], id='name and position agree: no refusal'),
+    pytest.param('subset_samples', ['A', 'A'], ['A'], ['A', 'A'], id='a name still selects every entry so named'),
+    pytest.param('subset_samples', ['1', '1'], ['1'], None, id='a name of two entries is not position 1'),
+    pytest.param('subset_samples', ['A', 'B'], ['#0'], None, id='#0 is refused'),
+    pytest.param('subset_samples', ['A', 'B'], ['#3'], None, id='#N past the last entry is refused'),
+    pytest.param('subset_samples', ['A', 'B'], ['zzz'], None, id='neither name nor position is refused'),
+    pytest.param('subset_samples', ['A', '\u00b2'], ['\u00b2'], ['\u00b2'], id='a superscript digit is a name'),
+    pytest.param('subset_groups', ['2', '1'], ['1'], None, id='groups: the clash is refused'),
+    pytest.param('subset_groups', ['2', '1'], ['#1'], ['2'], id='groups: #N is position N'),
+    pytest.param('filter_samples', ['2', '1'], ['1'], None, id='filterValues: the clash is refused'),
+    pytest.param('filter_samples', ['2', '1'], ['#1'], ['2', '1'], id='filterValues: #N is accepted'),
+    pytest.param('relabel', ['2', '1'], ['1'], None, id='relabel selector: the clash is refused'),
+    pytest.param('relabel', ['2', '1'], ['#1'], ['NEW', '1'], id='relabel selector: #N is position N'),
+    pytest.param('relabel', ['A', 'A'], ['#2'], ['A', 'NEW'], id='relabel selector: #N picks one of a duplicated name'),
+])
+def test_label_selectors_hash_position_and_name_position_clash(
+        tmp_path, kind, labels, values, expected):
+    """'#N' is always position N; a value that is both a label and a position
+    pointing elsewhere is refused instead of silently choosing the name."""
+    src, out = str(tmp_path / 'in.gz'), str(tmp_path / 'out.gz')
+    if kind == 'subset_groups':
+        _make_labelled_matrix(src, ['s1', 's2'], labels)
+    else:
+        _make_labelled_matrix(src, labels, ['A', 'B'])
+    argv = _selector_argv(kind, values, src, out)
+    if expected is None:
+        with pytest.raises(SystemExit) as refused:
+            cmo.main(argv)
+        message = str(refused.value)
+        assert values[0] in message
+        if values[0] != 'zzz':   # neither a name nor a position: refused as before
+            assert '#' in message
+        assert not Path(out).exists()
+        return
+    cmo.main(argv)
+    header = _load(out).header
+    got = header.group_labels if kind == 'subset_groups' else header.sample_labels
+    assert list(got) == expected

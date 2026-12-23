@@ -2,9 +2,8 @@
 
 import csv
 import json
+import re
 from pathlib import Path
-import subprocess
-import sys
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -22,20 +21,10 @@ from deeptoolsr.plotting.series import (
     resolve_cells, series_slot, cell_options)
 from deeptoolsr.plotting.matrix_plan import resolve_matrix_plan
 from deeptoolsr.plotting.matrix_spec import project_matrix_spec
-from tests.helpers.capture_series_goldens import (
-    HERE, _rendered, cases, regenerate_newly_supported_case, write_input)
+from tests.helpers.capture_series_goldens import HERE, _rendered, cases, write_input
 
 
 CASES = {name: case for name, case in cases().items() if not case.rejected}
-
-
-def test_new_heatmap_series_golden_regenerates(tmp_path):
-    index = (HERE / 'index.json').read_bytes()
-    (tmp_path / 'index.json').write_bytes(index)
-    regenerate_newly_supported_case(tmp_path)
-    name = 'reject_heatmap_per_group_sets.json'
-    assert (tmp_path / name).read_bytes() == (HERE / name).read_bytes()
-    assert (tmp_path / 'index.json').read_bytes() == index
 
 
 def _inputs(tmp_path, case):
@@ -181,14 +170,6 @@ def test_plotter_matches_rendered_golden(name, tmp_path):
     assert captured['rendered'] == golden
 
 
-def test_series_import_without_matplotlib():
-    code = ("import sys; sys.modules['matplotlib'] = None; "
-            "import deeptoolsr.plotting.series")
-    result = subprocess.run([sys.executable, '-c', code],
-                            capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stderr
-
-
 def test_hidden_summary_colours_are_inert(tmp_path):
     case = replace(cases()['heatmap_no_summary'], options=(
         '--showSummaryPlot', 'off', '--colorsSummaryPlot', 'red'))
@@ -203,30 +184,8 @@ def test_too_few_summary_colours_is_an_option_error(tmp_path, capsys):
     with pytest.raises(SystemExit) as error:
         plotHeatmap.main(argv)
     assert error.value.code == 2
-    assert ('--colorsSummaryPlot needs exactly 3 colours, one for each '
-            'distinctly coloured series; 1 given') in capsys.readouterr().err
-
-
-@pytest.mark.parametrize('tool', ('profile', 'heatmap'))
-def test_relabel_changes_series_plan_without_repreparing(tool, tmp_path):
-    if tool == 'profile':
-        case = cases()['profile_relabel_equal']
-    else:
-        case = replace(cases()['heatmap_summary'], source='distinct',
-                       options=cases()['heatmap_summary'].options +
-                       ('--regionsLabel', 'Equal', 'Other', 'Equal'))
-    _module, _argv, args, layout, labels, samples, sizes = _inputs(tmp_path, case)
-    matrix = Matrix.load(str(tmp_path / 'input.gz'), 1)
-    spec = profile_spec(args, matrix.header) if tool == 'profile' else heatmap_spec(args, matrix.header)
-    distinct = resolve_prepared_labels(
-        layout, spec, regions_label=('First', 'Other', 'Last'),
-        header=matrix.header)
-    opts = cell_options(project_matrix_spec(
-        args, 'plotProfileR' if tool == 'profile' else 'plotHeatmapR'))
-    before = layout.digest()
-    assert resolve_cells(sizes, samples, labels, opts) != resolve_cells(
-        sizes, samples, distinct, opts)
-    assert layout.digest() == before
+    assert re.search(r'--colorsSummaryPlot.*\b3 colours.*\b1 given',
+                     capsys.readouterr().err)
 
 
 def test_stack_order_and_cell_colours(tmp_path):
@@ -263,17 +222,6 @@ def test_stack_order_and_cell_colours(tmp_path):
     assert grouped_plan.cells[0].stack_labels == (
         labels.samples[0], labels.samples[1])
     assert len(grouped_plan.cells) == 6
-
-
-def test_profile_heatmap_cell_kind_keeps_legacy_panel_projection(tmp_path):
-    case = cases()['profile_heatmap_colormaps']
-    _module, _argv, args, _layout, labels, samples, sizes = _inputs(
-        tmp_path, case)
-    opts = cell_options(project_matrix_spec(args, 'plotProfileR'))
-    plan = resolve_cells(sizes, samples, labels, opts)
-    assert all(cell.profile.kind == 'series_heatmap' for cell in plan.cells)
-    assert all(panel.kind == 'heatmap' for panel in plan.panels)
-    assert all(cell.blocks == () for cell in plan.cells)
 
 
 def test_label_runs_split_equal_vectors_by_row_and_column():

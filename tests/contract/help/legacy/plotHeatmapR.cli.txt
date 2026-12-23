@@ -294,7 +294,8 @@ Common options:
                         False)
   --plotFileFormat      [global] Image format type. If given, this option overrides the image
                         format based on the plotFile ending. The available options are: "png",
-                        "eps", "pdf" and "svg" (default: None)
+                        "eps", "pdf", "svg" and "pptx" (PowerPoint, needs pip install svgslide)
+                        (default: None)
   --textHinting {on,off}
                         [global] Glyph hinting for this run, overriding the text_hinting setting
                         in options.txt (default off). off: exact text spacing, identical in PDF,

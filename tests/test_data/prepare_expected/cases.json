@@ -6,7 +6,7 @@
   },
   "empty_override": {
     "status": 0,
-    "stderr": "WARNING: omitting 1 empty region groups.\n",
+    "stderr": "WARNING: omitting 1 empty region group.\n",
     "stdout": ""
   },
   "gzip_matrix": {
@@ -46,12 +46,12 @@
   },
   "profile_independent_relabel": {
     "status": 0,
-    "stderr": "WARNING: omitting 1 empty region groups.\n",
+    "stderr": "WARNING: omitting 1 empty region group.\n",
     "stdout": ""
   },
   "profile_merge_duplicate": {
     "status": 0,
-    "stderr": "WARNING: omitting 1 empty region groups.\n",
+    "stderr": "WARNING: omitting 1 empty region group.\n",
     "stdout": ""
   },
   "profile_show_counts": {
@@ -61,7 +61,7 @@
   },
   "profile_together_duplicate": {
     "status": 0,
-    "stderr": "WARNING: omitting 1 empty region groups.\n",
+    "stderr": "WARNING: omitting 1 empty region group.\n",
     "stdout": ""
   },
   "quantile_custom": {

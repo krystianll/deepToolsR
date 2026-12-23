@@ -202,6 +202,17 @@ typedef int (*bwZoomBuilder_t)(void *ctx, const uint32_t *levels, uint16_t nLeve
                                uint64_t *nBlocks);
 
 /*!
+ * @brief Takes each full data block instead of libBigWig (deepToolsR addition).
+ * `block` holds `size` uncompressed bytes (header included) of chromosome `tid`
+ * from `start` to `end`, valid only during the call. The sink compresses the
+ * blocks and writes them in the order given with bwWriteBlock. bwFinalize calls
+ * it once more with a NULL block, after the last one, to write what it still
+ * holds. Returns 0 on success.
+ */
+typedef int (*bwBlockSink_t)(void *ctx, const uint8_t *block, uint32_t size, uint32_t tid,
+                             uint32_t start, uint32_t end);
+
+/*!
  * @brief This is only needed for writing bigWig files (and won't be created otherwise)
  * This should be removed from bigWig.h
  */
@@ -225,8 +236,8 @@ typedef struct {
     uint64_t *nNodes; /**<The number of leaf nodes per zoom level, useful for determining duplicate levels*/
     uLongf compressPsz; /**<The size of the compression buffer*/
     void *compressP; /**<A compressed buffer of size compressPsz*/
-    int compressLevel; /**<zlib compression level for blocks (deepToolsR addition)*/
-    void *compressor; /**<libdeflate compressor, lazily allocated (deepToolsR)*/
+    bwBlockSink_t blockSink; /**<Takes the data blocks, or NULL (deepToolsR)*/
+    void *blockSinkCtx; /**<Passed to blockSink (deepToolsR)*/
     bwZoomBuilder_t zoomBuilder; /**<Caller-built zoom levels, or NULL (deepToolsR)*/
     void *zoomBuilderCtx; /**<Passed to zoomBuilder (deepToolsR)*/
     const bwZoomBlock_t **zoomBlocks; /**<Per level, set by zoomBuilder (deepToolsR)*/
@@ -357,6 +368,15 @@ void bwClose(bigWigFile_t *fp);
 int bwCloseChecked(bigWigFile_t *fp);
 
 /*!
+ * @brief Let the caller compress and write the data blocks (deepToolsR addition).
+ * See bwBlockSink_t; a NULL sink restores the default (zlib, written at once).
+ */
+void bwSetBlockSink(bigWigFile_t *fp, bwBlockSink_t sink, void *ctx);
+/** Write one compressed data block of chromosome `tid` and index it (deepToolsR addition). */
+int bwWriteBlock(bigWigFile_t *fp, uint32_t tid, uint32_t start, uint32_t end, const void *data,
+                 uint32_t size);
+
+/*!
  * @brief Let the caller build the zoom levels (deepToolsR addition).
  * bwFinalize keeps libBigWig's choice of levels but calls `builder` for the
  * zoom records instead of re-reading the file. A NULL builder restores the default.
@@ -407,9 +427,25 @@ void bbDestroyOverlappingEntries(bbOverlappingEntries_t *o);
 bwOverlappingIntervals_t *bwGetOverlappingIntervals(bigWigFile_t *fp, const char *chrom, uint32_t start, uint32_t end);
 
 /*!
+ * @brief Why a checked read refused a chromosome's intervals (deepToolsR).
+ * start/end is the offending interval; prevStart/prevEnd the one before it.
+ */
+enum bwIntervalFaultReason {
+    BW_INTERVAL_OK = 0,
+    BW_INTERVAL_EMPTY = 1,     /**<start >= end*/
+    BW_INTERVAL_UNSORTED = 2,  /**<start before the previous start*/
+    BW_INTERVAL_OVERLAP = 3    /**<start before the previous end*/
+};
+typedef struct {
+    int reason;
+    uint32_t prevStart, prevEnd, start, end;
+} bwIntervalFault_t;
+
+/*!
  * @brief Checked interval read, distinguishing absent signal from failed I/O.
  * @return 0 on success (including empty files, absent chromosomes and gaps),
- *         nonzero on a failed index/data read, decompression or allocation.
+ *         2 on malformed intervals (described in *fault, which may be NULL),
+ *         1 on a failed index/data read, decompression or allocation.
  * On success, *output is NULL or an owned interval list, to be freed with
  * bwDestroyOverlappingIntervals(). On failure it is always NULL. The status is
  * local to this call; there is no process-global or sticky per-handle error.
@@ -417,7 +453,8 @@ bwOverlappingIntervals_t *bwGetOverlappingIntervals(bigWigFile_t *fp, const char
  */
 int bwGetOverlappingIntervalsChecked(bigWigFile_t *fp, const char *chrom,
                                     uint32_t start, uint32_t end,
-                                    bwOverlappingIntervals_t **output);
+                                    bwOverlappingIntervals_t **output,
+                                    bwIntervalFault_t *fault);
 
 /*!
  * @brief Return bigBed entries overlapping an interval.

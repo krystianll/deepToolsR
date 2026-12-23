@@ -124,6 +124,16 @@ void nonfinite_to_zero(py::array_t<float, 0> matrix, int num_threads) {
     });
 }
 
+void zero_to_nan(py::array_t<float, 0> matrix, int num_threads) {
+    const MatrixRef m = as_matrix(matrix);
+    py::gil_scoped_release release;
+    parallel_rows(m.rows, num_threads, [&](std::size_t row) {
+        float *r = m.data + row * m.cols;
+        for (std::size_t c = 0; c < m.cols; ++c)
+            if (r[c] == 0.0f) r[c] = NAN_F;
+    });
+}
+
 void nonfinite_to_nan(py::array_t<float, 0> matrix, int num_threads) {
     const auto m = as_matrix(matrix);
     py::gil_scoped_release release;
@@ -213,13 +223,11 @@ void combine(py::list matrices, int op /*0 sum, 1 mean*/, int num_threads) {
     });
 }
 
-// ---- binary combine (difference / ratio / log2FC) -------------------------
-
-enum class Binary { Difference = 0, Ratio = 1, Log2FC = 2 };
+// ---- binary combine (difference / ratio / log2FC / reciprocal ratio) -------------------------
 
 // In place on `numerator`. Zero handling is judged from the pre-pseudocount
 // inputs (so no separate mask array is allocated); the per-sample pseudocount
-// is added only for ratio/log2FC. Non-finite results and zero-masked cells
+// is added for every operation but difference. Non-finite results and zero-masked cells
 // become NaN.
 void binary_combine(py::array_t<float, 0> numerator,
                     py::array_t<float, 0> denominator,
@@ -233,13 +241,13 @@ void binary_combine(py::array_t<float, 0> numerator,
     reject_partial_overlap(num, den);
     validate_sample_bounds(sample_bounds, num.cols);
     const std::size_t samples = sample_bounds.size() - 1;
-    if (op < static_cast<int>(Binary::Difference) ||
-        op > static_cast<int>(Binary::Log2FC))
+    if (op < static_cast<int>(dtp::BinaryOp::Difference) ||
+        op > static_cast<int>(dtp::BinaryOp::ReciprocalRatio))
         throw std::runtime_error("unknown binary operation");
     if (zero_mode < 0 || zero_mode > 2)
         throw std::runtime_error("unknown zero-handling mode");
-    const Binary kind = static_cast<Binary>(op);
-    if (kind != Binary::Difference && pseudocounts.size() != samples)
+    const auto kind = static_cast<dtp::BinaryOp>(op);
+    if (kind != dtp::BinaryOp::Difference && pseudocounts.size() != samples)
         throw std::runtime_error("one pseudocount per sample is required");
     for (double pseudocount : pseudocounts)
         checked_scalar(pseudocount, "pseudocount");
@@ -248,7 +256,7 @@ void binary_combine(py::array_t<float, 0> numerator,
         float *nr = num.data + row * num.cols;
         const float *dr = den.data + row * den.cols;
         for (std::size_t s = 0; s < samples; ++s) {
-            const double pc = (kind == Binary::Difference) ? 0.0 : pseudocounts[s];
+            const double pc = (kind == dtp::BinaryOp::Difference) ? 0.0 : pseudocounts[s];
             for (std::size_t c = sample_bounds[s]; c < sample_bounds[s + 1]; ++c) {
                 const float n0 = nr[c];
                 const float d0 = dr[c];
@@ -256,32 +264,8 @@ void binary_combine(py::array_t<float, 0> numerator,
                 if (zero_mode == 1) zero = (n0 == 0.0f) || (d0 == 0.0f);
                 else if (zero_mode == 2) zero = (n0 == 0.0f) && (d0 == 0.0f);
                 if (zero || !std::isfinite(n0) || !std::isfinite(d0)) { nr[c] = NAN_F; continue; }
-                double result;
-                if (kind == Binary::Difference) {
-                    result = static_cast<double>(n0) - static_cast<double>(d0);
-                } else {
-                    const double numerator = static_cast<double>(n0) + pc;
-                    const double denominator = static_cast<double>(d0) + pc;
-                    if (denominator == 0) { nr[c] = NAN_F; continue; }
-                    if (kind == Binary::Log2FC) {
-                        if (numerator == 0 || std::signbit(numerator) != std::signbit(denominator)) {
-                            nr[c] = NAN_F;
-                            continue;
-                        }
-                        // Computing the ratio first rounds tiny, representable
-                        // fold changes to exactly one when the operands are
-                        // large. log1p retains that signal; the logarithmic
-                        // fallback covers ratios outside log1p's domain.
-                        const double relative = (static_cast<double>(n0) -
-                                                 static_cast<double>(d0)) / denominator;
-                        result = std::isfinite(relative) && relative > -1
-                            ? std::log1p(relative) / std::log(2.0)
-                            : (std::log(std::abs(numerator)) -
-                               std::log(std::abs(denominator))) / std::log(2.0);
-                    } else {
-                        result = numerator / denominator;
-                    }
-                }
+                const double result = dtp::binary_value(kind, n0, d0, pc, pc);
+                if (std::isnan(result)) { nr[c] = NAN_F; continue; }
                 nr[c] = checked_result(result);
             }
         }
@@ -299,6 +283,8 @@ PYBIND11_MODULE(_transform, module) {
     module.def("scale_scalar", &scale_scalar, py::arg("matrix").noconvert(),
                py::arg("factor"), py::arg("num_threads") = 1);
     module.def("log2_inplace", &log2_inplace, py::arg("matrix").noconvert(),
+               py::arg("num_threads") = 1);
+    module.def("zero_to_nan", &zero_to_nan, py::arg("matrix").noconvert(),
                py::arg("num_threads") = 1);
     module.def("nonfinite_to_zero", &nonfinite_to_zero, py::arg("matrix").noconvert(),
                py::arg("num_threads") = 1);

@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <algorithm>
 #include <vector>
 
 #include <libdeflate.h>
@@ -41,6 +45,9 @@ inline std::string gzip_chunk(const std::string &in, int level) {
     out.resize(n);
     return out;
 }
+
+// A bin value that is not written (a gap in the output).
+constexpr float gap_value = std::numeric_limits<float>::quiet_NaN();
 
 // A tile of bins [bin0, bin1) on reference `tid`.
 struct Window { int tid; uint32_t bin0; uint32_t bin1; };
@@ -110,7 +117,12 @@ struct StreamWriter {
         }
     }
 
-    void emit_window(int tid, uint32_t bin0, const std::vector<float> &v) {
+    // Bin i of `v` covers bins [bin0 + i, bin0 + i + 1); with `edges`, it
+    // covers bases [edges[i], edges[i + 1]) instead (run-shaped output).
+    void emit_window(int tid, uint32_t bin0, const std::vector<float> &v,
+                     const std::vector<int64_t> &edges = {}) {
+        if (!edges.empty() && edges.size() != v.size() + 1)
+            throw std::runtime_error("run edges do not match the run values");
         if (tid != cur_tid) {
             if (have) { emit_run(ps, pe, pv); have = false; }
             if (fmt == OutFmt::BigWig) bw_flush(cur_tid);
@@ -119,14 +131,21 @@ struct StreamWriter {
         const uint32_t nb = static_cast<uint32_t>(v.size());
         uint32_t i = 0;
         while (i < nb) {
+            if (std::isnan(v[i])) {  // gap_value: close the current run
+                if (have) { emit_run(ps, pe, pv); have = false; }
+                ++i;
+                continue;
+            }
             uint32_t j = i + 1;
             while (j < nb && v[j] == v[i]) ++j;
-            const uint64_t s64 = static_cast<uint64_t>(bin0 + i) * bin_size;
-            const uint64_t e64 = static_cast<uint64_t>(bin0 + j) * bin_size;
-            const uint32_t s = static_cast<uint32_t>(
-                std::min<uint64_t>(s64, lengths[tid]));
-            const uint32_t e = static_cast<uint32_t>(
-                std::min<uint64_t>(e64, lengths[tid]));
+            auto base = [&](uint32_t k) {
+                const int64_t at = edges.empty()
+                    ? static_cast<int64_t>(static_cast<uint64_t>(bin0) + k) * bin_size
+                    : edges[k];
+                return static_cast<uint32_t>(
+                    std::clamp<int64_t>(at, 0, static_cast<int64_t>(lengths[tid])));
+            };
+            const uint32_t s = base(i), e = base(j);
             if (have && pe == s && pv == v[i]) { pe = e; }
             else { if (have) emit_run(ps, pe, pv); ps = s; pe = e; pv = v[i]; have = true; }
             i = j;
@@ -141,32 +160,55 @@ struct StreamWriter {
     }
 };
 
+// How many windows run_windows keeps in flight past the next one it writes:
+// with each window's working memory given (`window_bytes`), as many as fit
+// in 32 MB (at most 128), so one slow window does not idle the others.
+inline std::size_t window_lookahead(std::size_t nthreads, std::size_t window_bytes = 0) {
+    const std::size_t base = std::min<std::size_t>(std::max<std::size_t>(nthreads + 4, 4), 16);
+    if (!window_bytes) return base;
+    return std::max(base, std::min<std::size_t>(128, (std::size_t(32) << 20) / window_bytes));
+}
+
 // Run `compute` over `windows` and emit results to `writers` in genomic order.
 // `make_worker()` builds a per-thread state (its destructor releases resources);
-// `compute(worker, window, out)` fills `out[stream][bin]`. Serial when
+// `compute(worker, window, out)` fills `out[stream][bin]`; a compute that
+// also takes `edges` may fill them to make each value a run of bases
+// [edges[i], edges[i + 1]) (StreamWriter::emit_window). Serial when
 // nthreads<=1; otherwise a producer pool feeds a single writer through a bounded
-// ring reorder buffer (memory O(C windows), deterministic output).
+// ring reorder buffer (memory O(C windows), deterministic output; C from
+// window_lookahead).
 template <class MakeWorker, class Compute>
 inline void run_windows(const std::vector<Window> &windows, std::size_t nthreads,
                         int nstreams, std::vector<StreamWriter> &writers,
-                        MakeWorker make_worker, Compute compute) {
+                        MakeWorker make_worker, Compute compute,
+                        std::size_t window_bytes = 0) {
     const std::size_t nwin = windows.size();
+    auto call = [&](auto &ws, const Window &w, std::vector<std::vector<float>> &vals,
+                    std::vector<int64_t> &edges) {
+        edges.clear();
+        if constexpr (std::is_invocable_v<Compute &, decltype(ws), const Window &,
+                                          std::vector<std::vector<float>> &,
+                                          std::vector<int64_t> &>)
+            compute(ws, w, vals, edges);
+        else
+            compute(ws, w, vals);
+    };
     if (nthreads <= 1) {
         auto ws = make_worker();
         std::vector<std::vector<float>> vals;
-        for (const auto &w : windows) {
+        std::vector<int64_t> edges;
+        for (const Window &w : windows) {
             check_python_signals();
-            compute(ws, w, vals);
+            call(ws, w, vals, edges);
             for (int s = 0; s < nstreams; ++s)
-                writers[s].emit_window(w.tid, w.bin0, vals[s]);
+                writers[s].emit_window(w.tid, w.bin0, vals[s], edges);
         }
         return;
     }
 
-    const std::size_t C =
-        std::min<std::size_t>(std::max<std::size_t>(nthreads + 4, 4), 16);
+    const std::size_t C = window_lookahead(nthreads, window_bytes);
     struct Slot { bool ready = false; std::size_t gidx = SIZE_MAX;
-                  std::vector<std::vector<float>> values; };
+                  std::vector<std::vector<float>> values; std::vector<int64_t> edges; };
     std::vector<Slot> ring(C);
     std::mutex m;
     std::condition_variable cv_ready, cv_free;
@@ -180,15 +222,16 @@ inline void run_windows(const std::vector<Window> &windows, std::size_t nthreads
         try {
             auto ws = make_worker();
             std::vector<std::vector<float>> vals;
+            std::vector<int64_t> edges;
             while (!cancelled.load(std::memory_order_relaxed)) {
                 const std::size_t w = next_win.fetch_add(1, std::memory_order_relaxed);
                 if (w >= nwin) break;
-                compute(ws, windows[w], vals);
+                call(ws, windows[w], vals, edges);
                 std::unique_lock<std::mutex> lk(m);
                 cv_free.wait(lk, [&] { return err || w < writer_cursor + C; });
                 if (err) break;
                 Slot &s = ring[w % C];
-                s.gidx = w; s.values.swap(vals); s.ready = true;
+                s.gidx = w; s.values.swap(vals); s.edges.swap(edges); s.ready = true;
                 cv_ready.notify_all();
             }
         } catch (...) {
@@ -221,6 +264,7 @@ inline void run_windows(const std::vector<Window> &windows, std::size_t nthreads
     // Return the preceding window's storage through the ring to a producer.
     // This retains bounded ownership while avoiding fresh output allocations.
     std::vector<std::vector<float>> vals;
+    std::vector<int64_t> edges;
     for (std::size_t wc = 0; wc < nwin; ++wc) {
         {
             std::unique_lock<std::mutex> lk(m);
@@ -244,13 +288,14 @@ inline void run_windows(const std::vector<Window> &windows, std::size_t nthreads
             if (err) break;
             Slot &s = ring[wc % C];
             vals.swap(s.values);
+            edges.swap(s.edges);
             s.ready = false; s.gidx = SIZE_MAX;
             writer_cursor = wc + 1;
         }
         cv_free.notify_all();
         try {
             for (int s = 0; s < nstreams; ++s)
-                writers[s].emit_window(windows[wc].tid, windows[wc].bin0, vals[s]);
+                writers[s].emit_window(windows[wc].tid, windows[wc].bin0, vals[s], edges);
         } catch (...) {
             std::unique_lock<std::mutex> lk(m);
             if (!err) err = std::current_exception();

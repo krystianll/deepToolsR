@@ -7,8 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from deeptoolsr.region_provenance import find_random_label
-from deeptoolsr.regions import blacklist_strand, load_blacklist, load_regions
+import numpy as np
+
+from deeptoolsr.regions import load_blacklist, load_regions
+from tests.helpers.bigwig import pyBigWig
+from tests.helpers.matrix_cli import compute_matrix
 
 DATA = Path(__file__).parent / 'test_data'
 SUBSET = DATA / 'regions' / 'gencode_v50_subset.gtf.gz'
@@ -160,8 +163,20 @@ def test_blacklist_whitespace_and_compression(tmp_path):
     ('+', 'sense', '+'), ('-', 'sense', '-'), ('.', 'sense', '.'),
     ('+', 'antisense', '-'), ('-', 'antisense', '+'), ('.', 'antisense', '.'),
     ('+', 'ignore', '.'), ('-', 'ignore', '.')])
-def test_blacklist_strand(region, touch, expected):
-    assert blacklist_strand(region, touch) == expected
+def test_blacklist_strand(tmp_path, region, touch, expected):
+    """`expected`: the blacklist strand that applies to the region ('.' = all).
+    A + entry blanks bases 10-15 and a - entry bases 15-20 of a constant track."""
+    track, bed, blacklist = tmp_path / 'signal.bw', tmp_path / 'r.bed', tmp_path / 'bl.bed'
+    with pyBigWig.open(str(track), 'w') as bw:
+        bw.addHeader([('chr1', 100)])
+        bw.addEntries(['chr1'], [0], ends=[100], values=[5.0])
+    bed.write_text(f'chr1\t10\t20\tr\t0\t{region}\n')
+    blacklist.write_text('chr1\t10\t15\tp\t0\t+\nchr1\t15\t20\tm\t0\t-\n')
+    values = compute_matrix(tmp_path / 'm.gz', [track], [bed], '-b', '0', '-a', '10', '-bs', '5',
+                            '--blackListFileName', blacklist, '--featureTouchStrand', touch)[2]
+    blanked = {'+': ['+'], '-': ['-'], '.': ['+', '-']}[expected]
+    genomic = [np.nan if '+' in blanked else 5.0, np.nan if '-' in blanked else 5.0]
+    np.testing.assert_array_equal(values, [genomic[::-1] if region == '-' else genomic])
 
 
 def test_group_names_in_file_order(tmp_path):
@@ -179,9 +194,21 @@ def test_errors(tmp_path):
     assert len(str(raised.value)) < 300 + len(str(tmp_path))
 
 
-def test_find_random_label():
-    assert find_random_label({'a', 'a_r1'}, 'a') == 'a_r2'
-    assert find_random_label([], 'a') == 'a'
+@pytest.mark.parametrize('groups,generated', [
+    (['g'], ['g_antisense']),
+    (['g', 'g_antisense', 'g_antisense_r1'],
+     ['g_antisense_r2', 'g_antisense_antisense', 'g_antisense_r1_antisense'])])
+def test_find_random_label(tmp_path, groups, generated):
+    """An antisense group takes the first free name: <group>_antisense, then _r1, _r2..."""
+    track, bed = tmp_path / 'signal.bw', tmp_path / 'r.bed'
+    with pyBigWig.open(str(track), 'w') as bw:
+        bw.addHeader([('chr1', 100)])
+        bw.addEntries(['chr1'], [0], ends=[100], values=[5.0])
+    bed.write_text(''.join(f'chr1\t{10 + 20 * i}\t{20 + 20 * i}\tr{i}\t0\t+\n#{group}\n'
+                           for i, group in enumerate(groups)))
+    header = compute_matrix(tmp_path / 'm.gz', [track], [bed], '-b', '0', '-a', '10', '-bs', '10',
+                            '--scoreFileNameMinus', track, '--antisense', 'as_groups')[0]
+    assert header['antisense_group_sources'] == dict(zip(generated, groups))
 
 
 # --- parity with deeptoolsintervals (test-only reference) -------------------

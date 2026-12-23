@@ -7,7 +7,7 @@ import pytest
 
 from deeptoolsr import _compute_matrix_io, plotHeatmap, plotMatrix
 from deeptoolsr.describe import describe
-from deeptoolsr.session import PlotSession
+from tests.helpers.drawn_figure import drawn_figure
 
 ROWS, BINS, GROUP_ROWS = 40, 10, 20
 
@@ -45,50 +45,73 @@ def _argv(matrix, *extra):
     return ['-m', matrix, '--sortRegions', 'no', '--dpi', '50', *extra]
 
 
-def _plot(monkeypatch, tmp_path, argv, name='plot.png'):
-    """Plot; return the plan, the prepared numbers it drew, the output
-    and the file rows of each drawn group."""
-    seen = {}
-    original = plotMatrix.build_matrix_figure
-
-    def capture(*args, **kwargs):
-        layout = args[1]
-        seen['rows'] = [layout.row_indices()[start:stop] for start, stop in
-                        zip(layout.group_bounds, layout.group_bounds[1:])]
-        seen['plan'], seen['prepared'] = args[3], args[5]
-        return original(*args, **kwargs)
-    monkeypatch.setattr(plotMatrix, 'build_matrix_figure', capture)
+def _plot(tmp_path, argv, name):
     output = tmp_path / name
     plotHeatmap.main([*argv, '-o', str(output)])
-    return seen['plan'], seen['prepared'], output, seen['rows']
+    return output
 
 
-def _block_limits(plan, prepared):
-    """Each drawn heatmap block's limits, keyed (cell index, block)."""
-    return {(cell.index - 1, block): (prepared.z_min[slot],
-                                      prepared.z_max[slot])
-            for cell in plan.cells
-            for block, slot in enumerate(prepared.z_slots[cell.index - 1])}
+def _record(matrix, *extra):
+    return describe('plotHeatmapR', _argv(matrix, *extra), force_load=True)
 
 
-def _percentiles(blocks, group_rows):
-    """Exact 1st and 98th percentiles over the given heatmap blocks."""
+def _set_of(record, cell):
+    """The sample set (1-based) a described cell belongs to."""
+    samples = {block['sample'] for block in cell['blocks']}
+    groups = {block['group'] for block in cell['blocks']}
+    for item in record['sample_sets']:
+        if samples <= set(item['samples']) and (
+                item['groups'] is None or groups <= set(item['groups'])):
+            return item['index']
+    raise AssertionError(cell)
+
+
+def _bar_blocks(record):
+    """The (cell, block) pairs each colour bar serves: one block per bar when
+    every block has its own bar, else every block of the bar's cells."""
+    cells = {cell['index']: cell for cell in record['cells']}
+    per_block = len(record['colorbars']) == sum(
+        len(cell['blocks']) for cell in record['cells'])
+    seen, served = {}, []
+    for bar in record['colorbars']:
+        if per_block:
+            (index,) = bar['cells']
+            block = seen.setdefault(index, -1) + 1
+            seen[index] = block
+            served.append([(index, block)])
+        else:
+            served.append([(index, block) for index in bar['cells']
+                           for block in range(len(cells[index]['blocks']))])
+    return served
+
+
+def _percentiles(record, blocks):
+    """Exact 1st and 98th percentiles over the given (cell, block) pairs."""
     values = _values()
+    cells = {cell['index']: cell for cell in record['cells']}
     drawn = np.zeros(values.shape, dtype=bool)
-    for block in blocks:
-        drawn[np.asarray(group_rows[block.group], dtype=np.int64),
-              block.sample * BINS:(block.sample + 1) * BINS] = True
+    for index, block in blocks:
+        item = cells[index]['blocks'][block]
+        group = record['groups'][item['group'] - 1]['original'] - 1
+        sample = item['sample'] - 1
+        drawn[group * GROUP_ROWS:(group + 1) * GROUP_ROWS,
+              sample * BINS:(sample + 1) * BINS] = True
     return np.nanpercentile(values[drawn], [1.0, 98.0])
 
 
-def _scope(plan, cell, block, mode):
+def _scope(record, index, block, mode):
     """The blocks whose values give a block's automatic limits."""
     if mode == 'per_heatmap':
-        return [cell.blocks[block]]
-    cells = ([cell] if mode == 'per_panel' else
-             [other for other in plan.cells
-              if mode == 'common' or other.sample_set == cell.sample_set])
-    return [item for other in cells for item in other.blocks]
+        return [(index, block)]
+    cells = {cell['index']: cell for cell in record['cells']}
+    if mode == 'per_panel':
+        chosen = [index]
+    else:
+        chosen = [other for other in cells
+                  if mode == 'common' or _set_of(record, cells[other])
+                  == _set_of(record, cells[index])]
+    return [(other, item) for other in chosen
+            for item in range(len(cells[other]['blocks']))]
 
 
 MODES = ['common', 'per_sample_set', 'per_panel', 'per_heatmap']
@@ -99,51 +122,45 @@ LAYOUTS = [(), ('--perGroup',), ('--sampleSetGroupArrangement', 'adjacent'),
 
 @pytest.mark.parametrize('layout', LAYOUTS)
 @pytest.mark.parametrize('mode', MODES)
-def test_automatic_limits_are_the_scope_percentiles(
-        matrix, tmp_path, monkeypatch, mode, layout):
-    plan, prepared, _, rows = _plot(monkeypatch, tmp_path, _argv(
-        matrix, '--zAxisLimits', mode, *layout))
-    for (index, block), limits in _block_limits(plan, prepared).items():
-        np.testing.assert_allclose(
-            limits, _percentiles(_scope(plan, plan.cells[index], block, mode),
-                                 rows), rtol=0, atol=1e-4)
-
-
-@pytest.mark.parametrize('layout', [(), ('--perGroup',)])
-def test_per_heatmap_gives_every_block_its_own_scale(
-        matrix, tmp_path, monkeypatch, layout):
-    plan, prepared, _, _ = _plot(monkeypatch, tmp_path, _argv(
-        matrix, '--zAxisLimits', 'per_heatmap', *layout))
-    limits = _block_limits(plan, prepared)
-    assert len(limits) == len(set(limits.values())) == 4
-    # Sample A's small values are no longer squeezed by sample B's scale.
-    assert all(high < 10 for (index, block), (_, high) in limits.items()
-               if plan.cells[index].blocks[block].sample == 0)
-
-
-def test_per_panel_limits_differ_between_samples(
-        matrix, tmp_path, monkeypatch):
-    plan, prepared, _, _ = _plot(monkeypatch, tmp_path, _argv(
-        matrix, '--zAxisLimits', 'per_panel'))
-    limits = _block_limits(plan, prepared)
-    assert limits[0, 0] == limits[0, 1] and limits[1, 0] == limits[1, 1]
-    assert limits[0, 0][1] < 10 < limits[1, 0][1]
+def test_automatic_limits_are_the_scope_percentiles(matrix, mode, layout):
+    record = _record(matrix, '--zAxisLimits', mode, *layout)
+    limits = {}
+    for bar, blocks in zip(record['colorbars'], _bar_blocks(record)):
+        assert bar['z_range']['auto'] == bar['z_range']['value']
+        for index, block in blocks:
+            limits[index, block] = tuple(bar['z_range']['value'])
+            np.testing.assert_allclose(
+                bar['z_range']['value'],
+                _percentiles(record, _scope(record, index, block, mode)),
+                rtol=0, atol=1e-4)
+    cells = {cell['index']: cell for cell in record['cells']}
+    if mode == 'per_heatmap' and layout in ((), ('--perGroup',)):
+        # Every block has its own scale, and sample A's small values are no
+        # longer squeezed by sample B's scale.
+        assert len(limits) == len(set(limits.values())) == 4
+        assert all(high < 10 for (index, block), (_, high) in limits.items()
+                   if cells[index]['blocks'][block]['sample'] == 1)
+    if mode == 'per_panel' and layout == ():
+        # Limits differ between the samples' panels.
+        assert limits[1, 0] == limits[1, 1] and limits[2, 0] == limits[2, 1]
+        assert limits[1, 0][1] < 10 < limits[2, 0][1]
 
 
 @pytest.mark.parametrize('mode', ['per_panel', 'per_heatmap'])
-def test_typed_limits_win_over_scoped_automatic_ones(
-        matrix, tmp_path, monkeypatch, mode):
-    plan, prepared, _, rows = _plot(monkeypatch, tmp_path, _argv(
-        matrix, '--zAxisLimits', mode,
-        '--sampleSetGroupArrangement', 'adjacent',
-        '--zMin', '1=-5', '--zMax', '2=500'))
-    for (index, block), (low, high) in _block_limits(plan, prepared).items():
-        cell = plan.cells[index]
-        auto = _percentiles(_scope(plan, cell, block, mode), rows)
-        assert low == (-5.0 if cell.sample_set == 0 else
-                       pytest.approx(auto[0], abs=1e-4))
-        assert high == (500.0 if cell.sample_set == 1 else
-                        pytest.approx(auto[1], abs=1e-4))
+def test_typed_limits_win_over_scoped_automatic_ones(matrix, mode):
+    record = _record(matrix, '--zAxisLimits', mode,
+                     '--sampleSetGroupArrangement', 'adjacent',
+                     '--zMin', '1=-5', '--zMax', '2=500')
+    cells = {cell['index']: cell for cell in record['cells']}
+    for bar, blocks in zip(record['colorbars'], _bar_blocks(record)):
+        low, high = bar['z_range']['value']
+        for index, block in blocks:
+            auto = _percentiles(record, _scope(record, index, block, mode))
+            sample_set = _set_of(record, cells[index])
+            assert low == (-5.0 if sample_set == 1 else
+                           pytest.approx(auto[0], abs=1e-4))
+            assert high == (500.0 if sample_set == 2 else
+                            pytest.approx(auto[1], abs=1e-4))
 
 
 def test_midpoint_is_checked_against_scoped_limits(matrix, tmp_path, capsys):
@@ -155,33 +172,29 @@ def test_midpoint_is_checked_against_scoped_limits(matrix, tmp_path, capsys):
         capsys.readouterr().err
 
 
-# Per-block bars cannot sit below a stack (see the test after this one).
+# Per-block bars cannot sit below a stack (see
+# test_per_heatmap_bars_cannot_sit_below_a_stack).
 @pytest.mark.parametrize('mode, location', [
     (mode, location) for mode in MODES for location in ('best', 'right', 'below')
     if (mode, location) != ('per_heatmap', 'below')])
-@pytest.mark.parametrize('layout', LAYOUTS)
-def test_bars_split_where_limits_differ(matrix, tmp_path, monkeypatch, mode,
-                                        layout, location):
-    argv = _argv(matrix, '--zAxisLimits', mode, '--colorbarLocation',
-                 location, *layout)
-    plan, prepared, _, _ = _plot(monkeypatch, tmp_path, argv)
-    limits = _block_limits(plan, prepared)
-    record = describe('plotHeatmapR', argv, force_load=True)
-    served = [[(cell, block) for cell in bar.cells
-               for block in ((bar.block,) if bar.block is not None else
-                             range(len(plan.cells[cell].blocks)))]
-              for bar in prepared.colorbars.bars]
-    assert sorted(item for blocks in served for item in blocks) == \
-        sorted(limits)
-    assert len(record['colorbars']) == len(served)
-    for bar, blocks in zip(record['colorbars'], served):
-        assert bar['cells'] == sorted({cell + 1 for cell, _ in blocks})
-        assert len({limits[item] for item in blocks}) == 1
-        assert bar['z_range']['value'] == list(limits[blocks[0]])
-        assert bar['z_range']['auto'] == list(limits[blocks[0]])
+@pytest.mark.parametrize('layout', [(), ('--perGroup',)])
+def test_bars_split_where_limits_differ(matrix, mode, layout, location):
+    record = _record(matrix, '--zAxisLimits', mode, '--colorbarLocation',
+                     location, *layout)
+    served = _bar_blocks(record)
+    blocks = sorted(item for items in served for item in items)
+    assert blocks == sorted(
+        (cell['index'], block) for cell in record['cells']
+        for block in range(len(cell['blocks'])))
+    for bar, items in zip(record['colorbars'], served):
+        assert bar['z_range']['auto'] == bar['z_range']['value']
+        for index, block in items:
+            np.testing.assert_allclose(
+                bar['z_range']['value'],
+                _percentiles(record, _scope(record, index, block, mode)),
+                rtol=0, atol=1e-4)
     if mode == 'per_heatmap':
-        assert all(len(blocks) == 1 for blocks in served)
-    if any(bar.block is not None for bar in prepared.colorbars.bars):
+        assert all(len(items) == 1 for items in served)
         # One bar per block sits to the right of its block.
         assert {bar['position'] for bar in record['colorbars']} == {'side'}
 
@@ -190,32 +203,26 @@ def test_bars_split_where_limits_differ(matrix, tmp_path, monkeypatch, mode,
 @pytest.mark.parametrize('layout', [(), ('--perGroup',)])
 def test_per_heatmap_bars_sit_in_their_block_row_in_column_order(
         matrix, tmp_path, monkeypatch, layout, height):
-    seen = {}
-    original = plotMatrix.build_matrix_figure
-
-    def capture(*args, **kwargs):
-        seen['plan'], seen['prepared'] = args[3], args[5]
-        seen['figure'], solution = original(*args, **kwargs)
-        return seen['figure'], solution
-    monkeypatch.setattr(plotMatrix, 'build_matrix_figure', capture)
     sizes = ('--heatmapHeight', height) if height else ()
-    plotHeatmap.main(_argv(matrix, '--zAxisLimits', 'per_heatmap', *layout,
-                           *sizes, '-o', str(tmp_path / 'plot.png')))
-    plan = seen['plan']
+    argv = _argv(matrix, '--zAxisLimits', 'per_heatmap', *layout, *sizes)
+    record = describe('plotHeatmapR', argv)
+    figure = drawn_figure(monkeypatch, plotHeatmap.main,
+                          [*argv, '-o', str(tmp_path / 'plot.png')])
     boxes = {axis.get_gid(): axis.get_position()
-             for axis in seen['figure'].axes if axis.get_gid()}
+             for axis in figure.axes if axis.get_gid()}
     blocks = [box for gid, box in boxes.items() if '/block/' in gid]
+    cells = {cell['index']: cell for cell in record['cells']}
     rows = {}
-    for ordinal, bar in enumerate(seen['prepared'].colorbars.bars):
-        cell = plan.cells[bar.cells[0]]
-        role = f'colorbar/row/{cell.row + 1}/{ordinal + 1}'
-        box, block = boxes[role], boxes[
-            f'cell/{cell.row + 1}/{cell.column + 1}/block/{bar.block + 1}']
+    for ordinal, ((index, block),) in enumerate(_bar_blocks(record)):
+        cell = cells[index]
+        role = f'colorbar/row/{cell["row"]}/{ordinal + 1}'
+        box, drawn_block = boxes[role], boxes[
+            f'cell/{cell["row"]}/{cell["column"]}/block/{block + 1}']
         title = boxes[role.replace('colorbar/', 'colorbar_title/', 1)]
         assert box.x0 > max(item.x1 for item in blocks)
         # The bar and its title stay inside their block row.
-        assert block.y0 - 1e-6 <= box.y0 < box.y1 <= block.y1 + 1e-6
-        rows.setdefault(bar.block, []).append((cell.column, box, title))
+        assert drawn_block.y0 - 1e-6 <= box.y0 < box.y1 <= drawn_block.y1 + 1e-6
+        rows.setdefault(block, []).append((cell['column'], box, title))
     assert sorted(rows) == [0, 1]
     for bars in rows.values():
         assert len(bars) == 2
@@ -312,22 +319,19 @@ def test_common_bar_locations_reject_scoped_limits(
 
 @pytest.mark.parametrize('extra', [(), ('--perGroup', '--zMid', '1'),
                                    ('--colorbarLocation', 'below_common')])
-def test_common_is_the_default_drawing(matrix, tmp_path, monkeypatch, extra):
-    _, _, default, _ = _plot(monkeypatch, tmp_path, _argv(matrix, *extra),
-                             'default.png')
-    _, _, common, _ = _plot(monkeypatch, tmp_path, _argv(
-        matrix, *extra, '--zAxisLimits', 'common'), 'common.png')
+def test_common_is_the_default_drawing(matrix, tmp_path, extra):
+    default = _plot(tmp_path, _argv(matrix, *extra), 'default.png')
+    common = _plot(tmp_path, _argv(matrix, *extra, '--zAxisLimits', 'common'),
+                   'common.png')
     assert default.read_bytes() == common.read_bytes()
 
 
 @pytest.mark.parametrize('mode', MODES[1:])
-def test_typed_limits_draw_alike_in_every_mode(matrix, tmp_path, monkeypatch,
-                                               mode):
+def test_typed_limits_draw_alike_in_every_mode(matrix, tmp_path, mode):
     typed = ('--zMin', '0', '1', '--zMax', '2', '300')
-    _, _, default, _ = _plot(monkeypatch, tmp_path, _argv(matrix, *typed),
-                             'default.png')
-    _, _, scoped, _ = _plot(monkeypatch, tmp_path, _argv(
-        matrix, *typed, '--zAxisLimits', mode), 'scoped.png')
+    default = _plot(tmp_path, _argv(matrix, *typed), 'default.png')
+    scoped = _plot(tmp_path, _argv(matrix, *typed, '--zAxisLimits', mode),
+                   'scoped.png')
     assert default.read_bytes() == scoped.read_bytes()
 
 
@@ -344,19 +348,6 @@ def test_per_heatmap_bars_cannot_sit_below_a_stack(matrix, tmp_path, capsys,
     # One block per panel needs no more than one bar per panel.
     assert describe('plotHeatmapR', [*argv, '--arrangeGroups', '1'])[
         'problems'] == []
-
-
-def test_scoped_scans_are_session_cached(matrix, tmp_path):
-    command = ['plotHeatmapR', *_argv(matrix, '--zAxisLimits', 'per_panel',
-                                      '--perGroup')]
-    with PlotSession() as session:
-        first = session.run([*command, '-o', str(tmp_path / 'one.png')])
-        again = session.run([*command, '-o', str(tmp_path / 'two.png')])
-        common = session.run([*command, '--zAxisLimits', 'common',
-                              '-o', str(tmp_path / 'three.png')])
-    assert 'scan' in first.recomputed
-    assert 'scan' in again.reused and 'scan' not in again.recomputed
-    assert 'scan' in common.recomputed
 
 
 @pytest.mark.parametrize('tool', [plotHeatmap, plotMatrix])

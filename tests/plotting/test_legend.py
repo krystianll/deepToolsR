@@ -80,23 +80,28 @@ def test_point_based_internal_spacing_matches_measurement_and_drawing():
         context, entries, 'above', 1000, font_properties=font,
         geometry=geometry)
 
+    default = measure_legend(
+        context, entries, 'above', 1000, font_properties=font,
+        geometry=DEFAULT_GEOMETRY)
     figure, axis = plt.subplots(dpi=100)
-    legend = draw_legend_in_axes(
-        axis, entries, measured, font_properties=font,
-        geometry=geometry)
-    figure.canvas.draw()
-    rendered = legend.get_window_extent(figure.canvas.get_renderer())
-    rendered_width = rendered.width * 72 / figure.dpi
-    rendered_height = rendered.height * 72 / figure.dpi
+    try:
+        def rendered(layout, spacing):
+            legend = draw_legend_in_axes(
+                axis, entries, layout, font_properties=font, geometry=spacing)
+            figure.canvas.draw()
+            box = legend.get_window_extent(figure.canvas.get_renderer())
+            return box.width * 72 / figure.dpi, box.height * 72 / figure.dpi
 
-    assert legend.borderpad == pytest.approx(7 / 10)
-    assert legend.handletextpad == pytest.approx(9 / 10)
-    assert legend.labelspacing == pytest.approx(5 / 10)
-    assert legend.columnspacing == pytest.approx(17 / 10)
-    assert rendered_width == pytest.approx(measured.size.width, abs=.1)
-    assert rendered_height == pytest.approx(measured.size.height, abs=.1)
-    context.close()
-    plt.close(figure)
+        drawn_default = rendered(default, DEFAULT_GEOMETRY)
+        drawn = rendered(measured, geometry)
+        # The point spacings reach the drawn legend: its rendered box is the
+        # measured one, and differs from the default spacing's.
+        assert drawn != pytest.approx(drawn_default, abs=.1)
+        assert drawn == pytest.approx(
+            (measured.size.width, measured.size.height), abs=.1)
+    finally:
+        context.close()
+        plt.close(figure)
 
 
 def test_legend_spacing_points_do_not_scale_with_label_font():

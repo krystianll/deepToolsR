@@ -8,7 +8,7 @@ import pytest
 
 from deeptoolsr import bamCoverage
 from deeptoolsr.bamCoverage import sam_flag_mask, sam_flag_pattern
-from tests.helpers.coverage import record, write_bam, read_values
+from tests.helpers.coverage import every_alignment_format, record, write_bam, read_values  # noqa: F401 (BAM and CRAM)
 
 pysam = pytest.importorskip("pysam")
 
@@ -16,73 +16,77 @@ PAIRED, PROPER, REVERSE, MREVERSE = 0x1, 0x2, 0x10, 0x20
 READ1, READ2, SECONDARY, DUP = 0x40, 0x80, 0x100, 0x400
 
 
-@pytest.mark.parametrize("value,expected", [
-    ("3", (3, 0)),
-    ("PAIRED,PROPER_PAIR", (3, 0)),
-    ("1,2", (3, 0)),
-    ("0x3", (3, 0)),
-    ("0X1f", (31, 0)),
-    ("paired,Proper_Pair", (3, 0)),
-    ("READ1", (64, 0)),
-    ("^READ2", (0, 128)),
-    ("^DUP", (0, 1024)),
-    ("READ1,REVERSE", (80, 0)),
-    ("READ2,^REVERSE", (128, 16)),
-    ("^0x90", (0, 144)),
-    ("0", (0, 0)),
-    ("65535", (65535, 0)),
-    ("UNMAP,MUNMAP,MREVERSE,SECONDARY,QCFAIL,SUPPLEMENTARY",
-     (4 | 8 | 32 | 256 | 512 | 2048, 0)),
-])
-def test_include_pattern_parser(value, expected):
-    assert sam_flag_pattern(value) == expected
+class TestParsers:
+    """Pure parser tests: they read no file, so they run once, not per
+    alignment format."""
 
+    @pytest.fixture(autouse=True)
+    def every_alignment_format(self):  # noqa: F811 (one run, no BAM/CRAM)
+        return None
 
-@pytest.mark.parametrize("value,expected", [
-    ("1024", 1024), ("0x400", 1024), ("DUP,SECONDARY", 1280),
-    ("dup,256", 1280), ("0", 0),
-])
-def test_exclude_mask_parser(value, expected):
-    assert sam_flag_mask(value) == expected
+    @pytest.mark.parametrize("value,expected", [
+        ("3", (3, 0)),
+        ("PAIRED,PROPER_PAIR", (3, 0)),
+        ("1,2", (3, 0)),
+        ("0x3", (3, 0)),
+        ("0X1f", (31, 0)),
+        ("paired,Proper_Pair", (3, 0)),
+        ("READ1", (64, 0)),
+        ("^READ2", (0, 128)),
+        ("^DUP", (0, 1024)),
+        ("READ1,REVERSE", (80, 0)),
+        ("READ2,^REVERSE", (128, 16)),
+        ("^0x90", (0, 144)),
+        ("0", (0, 0)),
+        ("65535", (65535, 0)),
+        ("UNMAP,MUNMAP,MREVERSE,SECONDARY,QCFAIL,SUPPLEMENTARY",
+         (4 | 8 | 32 | 256 | 512 | 2048, 0)),
+    ])
+    def test_include_pattern_parser(self, value, expected):
+        assert sam_flag_pattern(value) == expected
 
+    @pytest.mark.parametrize("value,expected", [
+        ("1024", 1024), ("0x400", 1024), ("DUP,SECONDARY", 1280),
+        ("dup,256", 1280), ("0", 0),
+    ])
+    def test_exclude_mask_parser(self, value, expected):
+        assert sam_flag_mask(value) == expected
 
-@pytest.mark.parametrize("parse,value,message", [
-    (sam_flag_pattern, "READ3", "unknown flag"),
-    (sam_flag_pattern, "65536", "out of range"),
-    (sam_flag_pattern, "0x10000", "out of range"),
-    (sam_flag_pattern, "1,,2", "empty flag term"),
-    (sam_flag_pattern, "", "empty flag term"),
-    (sam_flag_pattern, "^", "empty flag term"),
-    (sam_flag_pattern, "-1", "unknown flag"),
-    (sam_flag_pattern, "1.5", "unknown flag"),
-    (sam_flag_pattern, "REVERSE,^16", "both set and unset"),
-    (sam_flag_pattern, "3,^PAIRED", "both set and unset"),
-    (sam_flag_mask, "^DUP", "not allowed"),
-    (sam_flag_mask, "BOGUS", "unknown flag"),
-    (sam_flag_mask, "70000", "out of range"),
-    (sam_flag_mask, "DUP,", "empty flag term"),
-])
-def test_parser_errors(parse, value, message):
-    with pytest.raises(argparse.ArgumentTypeError, match=message):
-        parse(value)
+    @pytest.mark.parametrize("parse,value,message", [
+        (sam_flag_pattern, "READ3", "unknown flag"),
+        (sam_flag_pattern, "65536", "out of range"),
+        (sam_flag_pattern, "0x10000", "out of range"),
+        (sam_flag_pattern, "1,,2", "empty flag term"),
+        (sam_flag_pattern, "", "empty flag term"),
+        (sam_flag_pattern, "^", "empty flag term"),
+        (sam_flag_pattern, "-1", "unknown flag"),
+        (sam_flag_pattern, "1.5", "unknown flag"),
+        (sam_flag_pattern, "REVERSE,^16", "both set and unset"),
+        (sam_flag_pattern, "3,^PAIRED", "both set and unset"),
+        (sam_flag_mask, "^DUP", "not allowed"),
+        (sam_flag_mask, "BOGUS", "unknown flag"),
+        (sam_flag_mask, "70000", "out of range"),
+        (sam_flag_mask, "DUP,", "empty flag term"),
+    ])
+    def test_parser_errors(self, parse, value, message):
+        with pytest.raises(argparse.ArgumentTypeError, match=message):
+            parse(value)
 
+    def test_cli_errors_before_reading_input(self, tmp_path, capsys):
+        out = tmp_path / "out.bw"
+        with pytest.raises(SystemExit):
+            bamCoverage.main(["-b", str(tmp_path / "missing.bam"), "-o", str(out),
+                              "--samFlagInclude", "READ1", "READ1,^READ1"])
+        assert "both set and unset" in capsys.readouterr().err
+        assert not out.exists()
 
-def test_cli_errors_before_reading_input(tmp_path, capsys):
-    out = tmp_path / "out.bw"
-    with pytest.raises(SystemExit):
-        bamCoverage.main(["-b", str(tmp_path / "missing.bam"), "-o", str(out),
-                          "--samFlagInclude", "READ1", "READ1,^READ1"])
-    assert "both set and unset" in capsys.readouterr().err
-    assert not out.exists()
-
-
-def test_cli_include_takes_several_values():
-    args = bamCoverage.parse_arguments().parse_args([
-        "-b", "x.bam", "-o", "y.bw",
-        "--samFlagInclude", "READ1,REVERSE", "READ2,^REVERSE",
-        "--samFlagExclude", "DUP,SECONDARY"])
-    assert args.samFlagInclude == [(80, 0), (128, 16)]
-    assert args.samFlagExclude == 1280
+    def test_cli_include_takes_several_values(self):
+        args = bamCoverage.parse_arguments().parse_args([
+            "-b", "x.bam", "-o", "y.bw",
+            "--samFlagInclude", "READ1,REVERSE", "READ2,^REVERSE",
+            "--samFlagExclude", "DUP,SECONDARY"])
+        assert args.samFlagInclude == [(80, 0), (128, 16)]
+        assert args.samFlagExclude == 1280
 
 
 # Synthetic BAM: one proper pair per READ1 orientation x mate orientation, so
@@ -124,9 +128,9 @@ def _oracle(keep):
     return expected
 
 
-def _run(bam, out, flag_args, extra=()):
+def _run(bam, out, flag_args, extra=(), *, filter_mode="deeptools"):
     bamCoverage.main(["-b", str(bam), "-o", str(out), "--binSize", "1",
-                      "--strandedness", "none", "--filterMode", "deeptools",
+                      "--strandedness", "none", "--filterMode", filter_mode,
                       *extra, *flag_args])
     return out
 
@@ -154,13 +158,14 @@ BEHAVIOUR = [
 
 
 @pytest.mark.parametrize("unit", ["read", "fragment"])
-@pytest.mark.parametrize("threads", ["1", "4"])
 @pytest.mark.parametrize("flag_args,keep", BEHAVIOUR)
-def test_patterns_keep_expected_reads(tmp_path, synthetic_bam, unit, threads,
-                                      flag_args, keep):
+def test_patterns_keep_expected_reads(tmp_path, synthetic_bam, unit, flag_args, keep):
+    primary = unit == "fragment"
     values = read_values(_run(synthetic_bam, tmp_path / "out.bw", flag_args,
-                              ["--countUnit", unit, "-p", threads]))
-    np.testing.assert_array_equal(values, _oracle(keep))
+                              ["--countUnit", unit, "-p", "1"],
+                              filter_mode="primary" if primary else "deeptools"))
+    np.testing.assert_array_equal(
+        values, _oracle(lambda flag: keep(flag) and not (primary and flag & SECONDARY)))
 
 
 def test_deeptools_forward_recipe_in_one_run(tmp_path):

@@ -5,11 +5,8 @@ from tests.helpers.bigwig import pyBigWig
 import pytest
 
 from deeptoolsr import computeMatrix, computeMatrixOperations as cmo
-from deeptoolsr.matrix import MatrixHeader, OwnedMatrix
-from tests.test_computeMatrixOperations import (
-    _make_multigroup_matrix,
-    _load,
-)
+from deeptoolsr.matrix import Matrix, MatrixHeader, OwnedMatrix
+from tests.helpers.matrix_cli import write_multigroup_matrix as _make_multigroup_matrix
 from tests.helpers.parity import read_matrix
 
 
@@ -127,7 +124,7 @@ def test_rbind_group_policy_cli_preserves_group_membership(tmp_path, policy):
             ["s"],
         )
     cmo.main(["rbind", "-m", a, b, "-o", output, "--sameGroupLabels", policy])
-    result = _load(output)
+    result = Matrix.load(str(output), 1)
     expected = (
         [[1, 2], [5, 6], [3, 4], [7, 8]]
         if policy == "merge"
@@ -175,7 +172,7 @@ def test_rbind_merge_consolidates_duplicates_within_each_input(
         arguments.append("--blind")
     cmo.main(arguments)
 
-    result = _load(output)
+    result = Matrix.load(str(output), 1)
     np.testing.assert_array_equal(
         result.values,
         np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32))
@@ -191,7 +188,7 @@ def test_merge_selected_duplicate_groups_keeps_nan_cells(tmp_path, command):
     cmo.main(
         [command, "-m", source, "-o", output, "--groups", "g", "--mergeSameNamedGroups"]
     )
-    result = _load(output)
+    result = Matrix.load(str(output), 1)
     np.testing.assert_array_equal(result.values, data)
     assert result.header.group_boundaries == (0, 2)
     assert result.header.group_labels == ("g",)
@@ -249,7 +246,7 @@ def test_each_scale_segment_and_statistic_uses_finite_values(
                 expected[row, start: start + 4] /= divisor
     expected[~np.isfinite(expected)] = np.nan
     np.testing.assert_allclose(
-        _load(output).values,
+        Matrix.load(str(output), 1).values,
         expected,
         rtol=3e-7,
         atol=1.1e-6,

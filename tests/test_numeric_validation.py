@@ -1,4 +1,3 @@
-from deeptoolsr.plotting.heatmap import _resolve_color_limits
 import numpy as np
 import argparse
 import math
@@ -7,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from deeptoolsr import numeric_validation as nv
+from deeptoolsr.describe import describe
+from deeptoolsr.matrix import OwnedMatrix
 
 
 MATRIX = Path(__file__).parent / "test_data" / "computeMatrixOperations.mat.gz"
@@ -54,12 +55,6 @@ def test_compression_level_rejects_values_outside_minus_one_or_one_to_twelve(val
 @pytest.mark.parametrize("value,expected", [("-1", -1), ("1", 1), ("12", 12)])
 def test_compression_level_accepts_supported_values(value, expected):
     assert nv.compression_level(value) == expected
-
-
-def test_min_max_validation_supports_inclusive_and_strict_ranges():
-    assert nv.min_max_error(1, 1, "minimum", "maximum") is None
-    assert nv.min_max_error(2, 1, "minimum", "maximum")
-    assert nv.min_max_error(1, 1, "minimum", "maximum", strict=True)
 
 
 @pytest.mark.parametrize("extra", [
@@ -123,20 +118,6 @@ def test_plot_commands_reject_invalid_numeric_arguments(
         module.parse_arguments().parse_args(args)
 
 
-def test_recycled_limits_validate_every_used_pair():
-    # Independent recycling repeats over lcm(2, 3) = 6 positions; with four
-    # panels the fourth pair is (10, 5).
-    assert nv.recycled_min_max_error(
-        [0, 10], [5, 20, 30], 3, '--yMin', '--yMax', strict=True) is None
-    error = nv.recycled_min_max_error(
-        [0, 10], [5, 20, 30], 4, '--yMin', '--yMax', strict=True)
-    assert error == ('--yMin must be less than --yMax for recycled pair 4 '
-                     '(10, 5)')
-    assert nv.recycled_min_max_error(
-        ['auto', 3], [1], 2, '--zMin', '--zMax', strict=True).endswith(
-            'pair 2 (3, 1)')
-
-
 @pytest.mark.parametrize("module_name,extra,message", [
     ("plotProfile", ["--yMin", "0", "3", "--yMax", "1"], "pair 2 (3, 1)"),
     ("plotProfile", ["--yMin", "0", "10", "--yMax", "5", "20", "30"],
@@ -161,7 +142,40 @@ def test_plots_reject_contradictory_recycled_limits(
 
 # From general audit regressions.
 
-@pytest.mark.parametrize('lower,upper,quantiles,expected', [(None, None, [0, 0, 0, 10], ([0], [10])), (None, None, [1, 1, 1, 1], ([0.95], [1.05])), (None, None, [np.nan] * 4, ([0], [1])), (['10'], None, [0, 0, 1, 1], ([10], [10.5])), (None, ['-10'], [0, 0, 1, 1], ([-10.5], [-10])), (['auto', '2'], ['4', 'auto'], [0, 1, 3, 5], ([1, 2], [4, 3]))])
-def test_color_range_fallbacks_preserve_explicit_bounds(lower, upper, quantiles, expected):
-    observed = _resolve_color_limits(lower, upper, quantiles)
+def _one_bin_matrix(path, samples):
+    data = np.column_stack(samples).astype(np.float32)
+    rows, count = data.shape[0], len(samples)
+    regions = [['chr1', [(i * 10, i * 10 + 5)], f'r{i}', 0, '+', '0'] for i in range(rows)]
+    parameters = {
+        'upstream': [0] * count, 'downstream': [0] * count, 'body': [1] * count,
+        'unscaled 5 prime': [0] * count, 'unscaled 3 prime': [0] * count,
+        'ref point': [None] * count, 'bin size': [1] * count, 'sort regions': 'keep',
+        'sort using': 'mean', 'min threshold': None, 'max threshold': None,
+        'sample_labels': [f's{i}' for i in range(count)], 'group_labels': ['g'],
+        'sample_boundaries': list(range(count + 1)), 'group_boundaries': [0, rows]}
+    OwnedMatrix.from_compute(parameters, data, regions).save(str(path), compressed=True,
+                                                             threads=1)
+
+
+_SPIKE = np.zeros(1000)
+_SPIKE[0] = 10  # min 0, both automatic percentiles 0, max 10
+_HALVES = np.repeat([0.0, 1.0], 500)
+# min 0, automatic percentiles 1 and 3, max 5
+_STEPS = np.concatenate([[0], np.ones(499), np.full(499, 3), [5]])
+
+
+@pytest.mark.parametrize('samples,flags,expected', [
+    pytest.param([_SPIKE], [], [[0, 10]], id='flat_percentiles_use_data_range'),
+    pytest.param([np.ones(1000)], [], [[0.95, 1.05]], id='constant_is_padded'),
+    pytest.param([np.full(1000, np.nan)], [], [[0, 1]], id='all_missing'),
+    pytest.param([_HALVES], ['--zMin', '10'], [[10, 10.5]], id='explicit_low_kept'),
+    pytest.param([_HALVES], ['--zMax', '-10'], [[-10.5, -10]], id='explicit_high_kept'),
+    pytest.param([_STEPS, _STEPS], ['--zMin', 'auto', '2', '--zMax', '4', 'auto'],
+                 [[1, 4], [2, 3]], id='mixed_pairs'),
+])
+def test_color_range_fallbacks_preserve_explicit_bounds(tmp_path, samples, flags, expected):
+    path = tmp_path / 'matrix.gz'
+    _one_bin_matrix(path, samples)
+    record = describe('plotHeatmapR', ['-m', str(path), *flags], force_load=True)
+    observed = [bar['z_range']['value'] for bar in record['colorbars']]
     np.testing.assert_allclose(observed, expected)

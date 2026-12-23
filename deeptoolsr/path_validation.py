@@ -11,6 +11,8 @@ import unicodedata
 from deeptoolsr.native_path import check_path_length
 
 _TEMP_PREFIX = '.deeptoolsr.'
+# Scratch files with an owner (probes, staged outputs, temporaries), until removed.
+_DISPOSABLE = set()
 
 
 def _path(value):
@@ -93,37 +95,50 @@ def validate_input_output_paths(inputs, outputs):
             raise ValueError("output path {!r} is a directory".format(output))
         if os.path.exists(destination) and not os.access(destination, os.W_OK):
             raise ValueError("output path {!r} is not writable".format(output))
-        descriptor = probe = None
+        probes = []
         try:
-            descriptor, probe = tempfile.mkstemp(
-                prefix='.deeptoolsr-write-check-', dir=directory)
+            _reserve(directory, '', probes.append, '.deeptoolsr-write-check-')
         except OSError as error:
             raise ValueError(
                 "output directory {!r} is not writable: {}".format(
                     directory, error))
         finally:
-            if descriptor is not None:
-                os.close(descriptor)
-            if probe is not None:
-                try:
-                    os.unlink(probe)
-                except FileNotFoundError:
-                    pass
+            for probe in probes:
+                _discard(probe)
 
 
-def _reserve(directory, suffix):
+def _reserve(directory, suffix, claim=None, prefix=_TEMP_PREFIX):
     """Create an empty file with an unused random name in ``directory``.
 
     Like a plain open(), the OS applies the umask current at this moment, so
     a new output published from it gets the default file mode.
+
+    ``claim(path)`` registers the file with its owner. Creation and claim are
+    one interrupt-safe step: if anything (a Ctrl+C included) stops us after
+    the file exists, it is removed again, so no stray file is left unknown to
+    the caller's cleanup. A claimed file is disposable: should a Ctrl+C land
+    before its owner's cleanup removes it, remove_disposable_files() does.
     """
     for _ in range(tempfile.TMP_MAX):
         path = os.path.abspath(os.path.join(
-            directory, _TEMP_PREFIX + secrets.token_hex(8) + suffix))
+            directory, prefix + secrets.token_hex(8) + suffix))
         try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         except FileExistsError:
-            continue
+            continue  # the name belongs to someone else: never remove it
+        except Exception:
+            raise
+        except BaseException:
+            _discard(path)  # interrupted as open() returned: file exists, fd unseen
+            raise
+        try:
+            os.close(descriptor)
+            if claim is not None:
+                _DISPOSABLE.add(path)
+                claim(path)
+        except BaseException:
+            _discard(path)
+            raise
         return path
     raise FileExistsError("no unused temporary file name in {!r}".format(directory))
 
@@ -132,11 +147,14 @@ def _reserve(directory, suffix):
 def temporary_path_for(destination, suffix=".tmp"):
     """Yield a collision-safe scratch path beside ``destination`` and clean it."""
     destination = os.path.abspath(os.fspath(destination))
-    path = _reserve(os.path.dirname(destination) or os.curdir, suffix)
+    claimed = []
     try:
+        path = _reserve(os.path.dirname(destination) or os.curdir, suffix,
+                        claimed.append)
         yield path
     finally:
-        _discard(path)
+        for path in claimed:
+            _discard(path)
 
 
 def _discard(path):
@@ -144,6 +162,14 @@ def _discard(path):
         os.unlink(path)
     except FileNotFoundError:
         pass
+    _DISPOSABLE.discard(path)
+
+
+def remove_disposable_files():
+    """Remove the scratch files an interrupted cleanup left (never a backup
+    of a previous output). Command-line entry points call it on Ctrl+C."""
+    for path in list(_DISPOSABLE):
+        _discard(path)
 
 
 def _output_mode(temporary, destination):
@@ -226,10 +252,9 @@ class OutputSet:
         if not destination:
             return None
         destination = os.fspath(destination)
-        temporary = _reserve(
-            os.path.dirname(os.path.abspath(destination)) or os.curdir, suffix)
-        self._staged.append((temporary, destination))
-        return temporary
+        return _reserve(
+            os.path.dirname(os.path.abspath(destination)) or os.curdir, suffix,
+            lambda temporary: self._staged.append((temporary, destination)))
 
     def __enter__(self):
         return self

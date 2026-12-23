@@ -4,11 +4,7 @@ import numpy as np
 import pytest
 
 from tests.helpers.bigwig import pyBigWig
-
-try:
-    from deeptoolsr import _compute_matrix_native
-except ImportError:
-    _compute_matrix_native = None
+from tests.helpers.matrix_cli import compute_matrix
 
 
 def _write_constant_bigwig(path, value):
@@ -72,16 +68,6 @@ def test_minus_bigwig_count_must_match_primary_count(tmp_path):
         process_args(['reference-point', '-S', 'one.bw', 'two.bw',
                       '--scoreFileNameMinus', 'minus.bw', '-R', 'regions.bed',
                       '-o', str(output)])
-
-
-def test_strand_scale_options(tmp_path):
-    output = tmp_path / 'matrix.gz'
-    args = process_args(['reference-point', '-S', 'plus.bw',
-                         '--scoreFileNameMinus', 'minus.bw',
-                         '-R', 'regions.bed', '-o', str(output),
-                         '--scalePlus', '2', '--scaleMinus', '3'])
-    assert args.scalePlus == 2
-    assert args.scaleMinus == 3
 
 
 @pytest.mark.parametrize(
@@ -233,87 +219,29 @@ def test_unstranded_orientation_source(mode, expected, tmp_path):
     np.testing.assert_allclose(np.ma.filled(hm.values, np.nan), [[expected]])
 
 
-@pytest.mark.skipif(_compute_matrix_native is None,
-                    reason='native compute extension is not built')
-def test_native_batched_libbigwig_binning(tmp_path):
-    plus = tmp_path / 'plus.bw'
-    minus = tmp_path / 'minus.bw'
-    _write_constant_bigwig(plus, 2.0)
-    _write_constant_bigwig(minus, -5.0)
-
-    matrix = _compute_matrix_native.bin_bigwig_batch(
-        [str(plus), str(minus)],
-        ['chr1', 'chr1'],
-        [[([(20, 30)], 1)], [([(20, 30)], 1)]],
-        [[[0], [1], [0, 1]], [[1], [0], [0, 1]]],
-        [[[1.0], [-1.0], [1.0, -1.0]],
-         [[-1.0], [1.0], [1.0, -1.0]]],
-        [False, True], [0, 0], [0, 0],
-        'mean', False, 2)
-    np.testing.assert_allclose(matrix,
-                               [[2.0, 5.0, 7.0],
-                                [5.0, 2.0, 7.0]])
-
-
-@pytest.mark.skipif(_compute_matrix_native is None,
-                    reason='native compute extension is not built')
-def test_native_bigwig_chromosome_length_above_signed_int32(tmp_path):
-    path = tmp_path / 'huge-chromosome.bw'
+def test_bigwig_chromosome_length_above_signed_int32(tmp_path):
+    path, bed = tmp_path / 'huge-chromosome.bw', tmp_path / 'regions.bed'
     with pyBigWig.open(str(path), 'w') as bw:
         bw.addHeader([('chrHuge', 3_000_000_000)])
         bw.addEntries(['chrHuge'], [10], ends=[20], values=[7.0])
+    bed.write_text('chrHuge\t10\t20\tr\t0\t+\n')
 
-    value = _compute_matrix_native.NativeBigWigReader([str(path)]).bin_row(
-        'chrHuge', [([(10, 20)], 1)], [[0]], [[1.0]], False, 0, 0,
-        'mean', False)
-    np.testing.assert_allclose(value, [7.0])
+    value = compute_matrix(tmp_path / 'matrix.gz', [path], [bed],
+                           '-b', '0', '-a', '10', '-bs', '10')[2]
+    np.testing.assert_allclose(value, [[7.0]])
 
 
-@pytest.mark.skipif(_compute_matrix_native is None,
-                    reason='native compute extension is not built')
-def test_native_scaled_region_binning_matches_python_floor_boundaries(tmp_path):
-    path = tmp_path / 'varying.bw'
+def test_scaled_region_binning_uses_floor_boundaries(tmp_path):
+    path, bed = tmp_path / 'varying.bw', tmp_path / 'regions.bed'
     bw = pyBigWig.open(str(path), 'w')
     bw.addHeader([('chr1', 10)])
     bw.addEntries(['chr1'] * 10, list(range(10)),
                   ends=list(range(1, 11)),
                   values=[float(value) for value in range(10)])
     bw.close()
+    bed.write_text('chr1\t0\t5\tr\t0\t+\n')
 
-    native = _compute_matrix_native.NativeBigWigReader([str(path)]).bin_row(
-        'chr1', [([(0, 5)], 3)], [[0]], [[1.0]], False, 0, 0,
-        'mean', False)
-    np.testing.assert_allclose(native, [0.0, 1.5, 3.5])
-
-
-@pytest.mark.skipif(_compute_matrix_native is None,
-                    reason='native compute extension is not built')
-def test_legacy_disable_setting_cannot_change_strand_semantics(tmp_path, monkeypatch):
-    plus = tmp_path / 'plus.bw'
-    minus = tmp_path / 'minus.bw'
-    regions = tmp_path / 'regions.bed'
-    native_output = tmp_path / 'native.gz'
-    python_output = tmp_path / 'python.gz'
-    _write_constant_bigwig(plus, 2.0)
-    _write_constant_bigwig(minus, -5.0)
-    regions.write_text('chr1\t20\t60\tplus\t0\t+\n'
-                       'chr1\t20\t60\tminus\t0\t-\n'
-                       'chr1\t20\t60\tunstranded\t0\t*\n')
-
-    common = ['scale-regions', '-S', str(plus),
-              '--scoreFileNameMinus', str(minus), '-R', str(regions),
-              '-b', '10', '-a', '10', '--regionBodyLength', '20',
-              '--binSize', '10', '--scalePlus', '3', '--scaleMinus', '-2',
-              '--scaleAntisense', '-1', '--antisense', 'as_samples',
-              '--unstranded', 'sum_strands', '--sortRegions', 'keep',
-              '--quiet']
-    main(common + ['-o', str(native_output)])
-    monkeypatch.setenv('DEEPTOOLSR_DISABLE_NATIVE_COMPUTE', '1')
-    main(common + ['-o', str(python_output)])
-
-    native_hm = Matrix.load(str(native_output), threads=1)
-    python_hm = Matrix.load(str(python_output), threads=1)
-    np.testing.assert_allclose(np.ma.filled(native_hm.values, np.nan),
-                               np.ma.filled(python_hm.values, np.nan),
-                               equal_nan=True)
-    assert native_hm.header.sample_labels == python_hm.header.sample_labels
+    # 5 bases in 3 bins: [0, 1), [1, 3), [3, 5).
+    values = compute_matrix(tmp_path / 'matrix.gz', [path], [bed], '-b', '0', '-a', '0',
+                            '-bs', '1', '--regionBodyLength', '3', mode='scale-regions')[2]
+    np.testing.assert_allclose(values, [[0.0, 1.5, 3.5]])

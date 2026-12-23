@@ -4,14 +4,14 @@ import pytest
 
 from deeptoolsr import plotHeatmap
 from deeptoolsr.describe import describe
-from deeptoolsr.plotting import matrix_figure
 
-from tests.test_describe_protocol2 import _write
+from tests.helpers.describe_matrix import write_describe_matrix
+from tests.helpers.drawn_figure import drawn_figure
 
 
 @pytest.fixture
 def plain(tmp_path):
-    return _write(tmp_path / 'plain.gz')
+    return write_describe_matrix(tmp_path / 'plain.gz')
 
 
 def _bars(record):
@@ -20,23 +20,32 @@ def _bars(record):
 
 
 def _drawn(monkeypatch, tmp_path, argv):
-    """Plot and return the drawn bars and the resolved state."""
-    seen = {}
-    original = matrix_figure._draw_cell_colorbars
-
-    def capture(state):
-        original(state)
-        seen['state'] = state
-    monkeypatch.setattr(matrix_figure, '_draw_cell_colorbars', capture)
-    plotHeatmap.main([*argv, '-o', str(tmp_path / 'plot.png')])
-    state = seen['state']
+    """The drawn colour bars, in figure order: (scope, cell or bar number,
+    orientation, title text, value range)."""
+    figure = drawn_figure(monkeypatch, plotHeatmap.main,
+                          [*argv, '-o', str(tmp_path / 'plot.png')])
     titles = {axis.get_gid(): axis.texts[0].get_text()
-              for axis in state.figure.axes
+              for axis in figure.axes
               if (axis.get_gid() or '').startswith('colorbar_title/')}
-    return state, [
-        (start, role, titles.get(role.replace('colorbar/',
-                                              'colorbar_title/', 1)))
-        for start, _, _, _, role in state.colorbar_records]
+    drawn = []
+    for axis in figure.axes:
+        gid = axis.get_gid() or ''
+        if not gid.startswith('colorbar/'):
+            continue
+        scope, number = gid.split('/')[1], int(gid.split('/')[-1])
+        box = axis.get_position()
+        horizontal = box.width > box.height
+        limits = axis.get_xlim() if horizontal else axis.get_ylim()
+        drawn.append((scope, number, horizontal,
+                      titles.get(gid.replace('colorbar/', 'colorbar_title/', 1)),
+                      limits))
+    return drawn
+
+
+def _position(scope, horizontal):
+    if scope == 'figure':
+        return 'below_common' if horizontal else 'side_common'
+    return {'row': 'side', 'cell': 'below'}[scope]
 
 
 def test_default_plot_has_one_side_bar(plain):
@@ -110,16 +119,16 @@ def test_colour_list_and_given_limits(plain):
 def test_automatic_limit_equal_to_a_typed_one_keeps_two_bars(
         plain, monkeypatch, tmp_path):
     argv = ['-m', plain, '--colorbarLocation', 'right']
-    state, _ = _drawn(monkeypatch, tmp_path, argv)
-    automatic = state.prepared.z_max[0]
+    automatic = describe('plotHeatmapR', argv, force_load=True)[
+        'colorbars'][0]['z_range']['value'][1]
     argv += ['--zMax', '1=auto', f'2={automatic!r}', '3=auto']
     record = describe('plotHeatmapR', argv)
     assert [(bar['cells'], bar['scale']['z_max'])
             for bar in record['colorbars']] == [
         ([1, 3], 'auto'), ([2], automatic)]
-    state, drawn = _drawn(monkeypatch, tmp_path, argv)
-    assert state.prepared.z_max[0] == state.prepared.z_max[1]
-    assert [start for start, _, _ in drawn] == [0, 1]
+    drawn = _drawn(monkeypatch, tmp_path, argv)
+    assert len(drawn) == 2
+    assert drawn[0][4][1] == drawn[1][4][1] == pytest.approx(automatic)
 
 
 def test_colorbar_labels_number_the_bars(plain):
@@ -148,8 +157,8 @@ def test_plot_raises_the_out_of_range_colorbar_label(plain, tmp_path,
         plotHeatmap.main(['-m', plain, '--colorbarLabels', '2=x',
                           '-o', str(tmp_path / 'plot.png')])
     assert error.value.code == 2
-    assert ('--colorbarLabels: 2 names colorbar 2, but there are only 1 '
-            'colorbars') in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert '--colorbarLabels' in err and 'colorbar 2' in err
 
 
 @pytest.mark.parametrize('extra', [
@@ -165,11 +174,13 @@ def test_plot_raises_the_out_of_range_colorbar_label(plain, tmp_path,
 def test_plot_and_describe_agree(plain, monkeypatch, tmp_path, extra):
     argv = ['-m', plain, *extra]
     record = describe('plotHeatmapR', argv)
-    state, drawn = _drawn(monkeypatch, tmp_path, argv)
-    assert state.colorbar_position == record['colorbars'][0]['position']
-    assert [(start + 1, title) for start, _, title in drawn] == [
-        (bar['cells'][0], bar['title']['value'])
-        for bar in record['colorbars']]
+    drawn = _drawn(monkeypatch, tmp_path, argv)
+    assert [_position(scope, horizontal) for scope, _, horizontal, _, _ in drawn] == [
+        bar['position'] for bar in record['colorbars']]
+    assert [title for _, _, _, title, _ in drawn] == [
+        bar['title']['value'] for bar in record['colorbars']]
+    assert [number for scope, number, _, _, _ in drawn if scope == 'cell'] == [
+        bar['cells'][0] for bar in record['colorbars'] if bar['position'] == 'below']
 
 
 @pytest.mark.parametrize('tool, option, value', [

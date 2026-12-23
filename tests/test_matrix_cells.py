@@ -7,39 +7,12 @@ import pytest
 
 from deeptoolsr import plotMatrix
 from deeptoolsr.plotting.geometry import DEFAULT_GEOMETRY, cm_to_points
-from deeptoolsr.describe import describe
-from tests import test_plot_baselines as baselines
+from tests.helpers.drawn_figure import drawn_figure
+from tests.helpers.matrix_render import render_matrix as _render
+from tests.helpers import plot_baselines as baselines
 
 
 MATRIX = Path(__file__).parent / 'test_heatmapper' / 'master_multi.mat.gz'
-
-
-def _render(tmp_path, monkeypatch, *flags):
-    """Capture the real builder result while the command saves a real PNG."""
-    built = {}
-    original = plotMatrix.build_matrix_figure
-
-    def capture(matrix, layout, labels, plan, spec, prepared, run, extents,
-                **kwargs):
-        figure, solution = original(
-            matrix, layout, labels, plan, spec, prepared, run, extents,
-            **kwargs)
-        built.update(figure=figure, solution=solution, layout=layout,
-                     plan=plan, prepared=prepared, spec=spec)
-        return figure, solution
-
-    argv = ['-m', str(MATRIX), '-o', str(tmp_path / 'matrix.png'),
-            '-p', '1', '--dpi', '100', '--sortRegions', 'no', *flags]
-    with monkeypatch.context() as patch:
-        patch.setattr(plotMatrix, 'build_matrix_figure', capture)
-        plotMatrix.main(argv)
-    gids = [axis.get_gid() for axis in built['figure'].axes]
-    assert all(gids)
-    assert len(gids) == len(set(gids))
-    assert set(gids) <= set(built['solution'].rects)
-    built['png'] = (tmp_path / 'matrix.png').read_bytes()
-    built['describe'] = describe('plotMatrixR', argv)
-    return built
 
 
 def _roles(result, prefix):
@@ -134,21 +107,19 @@ def test_different_reference_labels_make_two_x_runs(tmp_path, monkeypatch):
 def test_merged_x_runs_continue_only_from_the_previous_column(
         tmp_path, monkeypatch):
     """A column without an X label breaks a one-row merged X run."""
-    from deeptoolsr.plotting import matrix_figure
-
-    def label(state, cell, sample):
-        return '' if sample == 1 else 'A'
-    runs = []
-    original = matrix_figure._heatmap_x_runs
-
-    def capture(state, context):
-        runs.extend(original(state, context))
-        return runs
-    monkeypatch.setattr(matrix_figure, '_heatmap_distance_axis_label', label)
-    monkeypatch.setattr(matrix_figure, '_heatmap_x_runs', capture)
-    _render(tmp_path, monkeypatch, '--heatmap',
-            '--xAxisVisibility', 'outer_merged')
-    assert [run.panel_indices for run, _style in runs] == [(0,), (2, 3)]
+    figure = drawn_figure(monkeypatch, plotMatrix.main, [
+        '-m', str(MATRIX), '-o', str(tmp_path / 'matrix.png'), '-p', '1',
+        '--dpi', '100', '--sortRegions', 'no', '--heatmap',
+        '--xAxisVisibility', 'outer_merged', '--xAxisLabel', 'A', '', 'A', 'A'])
+    boxes = {axis.get_gid(): axis.get_position() for axis in figure.axes}
+    columns = [boxes[f'cell/1/{column}/block/1'] for column in range(1, 5)]
+    labels = sorted((box for gid, box in boxes.items()
+                     if (gid or '').startswith('label/x/')), key=lambda box: box.x0)
+    # Runs: column 1 alone, then columns 3 and 4 under one label. Centres
+    # agree to 1e-3 of the figure width (the label box is fitted to its text).
+    assert [(box.x0 + box.x1) / 2 for box in labels] == pytest.approx(
+        [(columns[0].x0 + columns[0].x1) / 2, (columns[2].x0 + columns[3].x1) / 2],
+        abs=1e-3)
 
 
 @pytest.mark.parametrize('location,scope,count', [
@@ -279,18 +250,16 @@ def test_series_heatmap_rows_are_named_by_what_varies(tmp_path, monkeypatch):
         ['A', 'B'], ['A', 'B'], ['C', 'D'], ['C', 'D']]
 
 
-@pytest.mark.parametrize('value, message', [
-    ('7=viridis', '--colors: 7 names panel 7, but there are only 4 panels'),
-    ('2=notamap', '--colors: notamap is not a colour map'),
-])
+@pytest.mark.parametrize('value, offending', [('7=viridis', '7'), ('2=notamap', 'notamap')])
 def test_series_heatmap_colour_errors_name_the_option(
-        tmp_path, capsys, value, message):
+        tmp_path, capsys, value, offending):
     with pytest.raises(SystemExit) as error:
         plotMatrix.main(['-m', str(MATRIX), '-o', str(tmp_path / 'm.png'),
                          '--profile', '--plotType', 'heatmap',
                          '--colors', value])
     assert error.value.code == 2
-    assert message in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert '--colors' in err and offending in err
 
 
 @pytest.mark.parametrize('extra', [
@@ -366,7 +335,7 @@ def _in_view_ticks(axis, limits):
 
 def test_grid_columns_profiles_keep_visible_y_ticks(tmp_path):
     """Each row in the one-column grid owns its profile Y tick labels."""
-    _solution, figure = baselines._render_matrix(
+    _solution, figure = baselines.render_matrix_case(
         baselines.MATRIX_CASES['matrix_grid_columns'],
         tmp_path / 'matrix_grid_columns.png')
     roles = {axis.get_gid(): axis for axis in figure.axes}
@@ -382,9 +351,9 @@ def test_grid_columns_profiles_keep_visible_y_ticks(tmp_path):
 def test_rendered_text_and_roles_fit_without_overlap(kind, name, case,
                                                      tmp_path):
     """Check the final renderer, including tick text after savefig settles it."""
-    render = {'heatmap': baselines._render_heatmap,
-              'profile': baselines._render_profile,
-              'matrix': baselines._render_matrix}[kind]
+    render = {'heatmap': baselines.render_heatmap_case,
+              'profile': baselines.render_profile_case,
+              'matrix': baselines.render_matrix_case}[kind]
     _solution, figure = render(case, tmp_path / (name + '.png'))
     renderer = figure.canvas.get_renderer()
     canvas = figure.bbox

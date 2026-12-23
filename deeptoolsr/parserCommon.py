@@ -1527,8 +1527,9 @@ def add_shared_plot_tail(optional):
                           'option overrides the '
                           'image format based on the plotFile ending. '
                           'The available options are: "png", '
-                          '"eps", "pdf" and "svg"',
-                          choices=['png', 'pdf', 'svg', 'eps'])
+                          '"eps", "pdf", "svg" and "pptx" (PowerPoint, '
+                          'needs pip install svgslide)',
+                          choices=['png', 'pdf', 'svg', 'eps', 'pptx'])
 
     optional.add_argument('--textHinting',
                           choices=['on', 'off'], default=None,

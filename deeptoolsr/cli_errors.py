@@ -20,6 +20,8 @@ def concise_cli_errors(tool, errors=Exception):
             try:
                 return function(*args, **kwargs)
             except KeyboardInterrupt:
+                from deeptoolsr.path_validation import remove_disposable_files
+                remove_disposable_files()
                 raise SystemExit("{} interrupted.".format(tool)) from None
             except SystemExit:
                 raise

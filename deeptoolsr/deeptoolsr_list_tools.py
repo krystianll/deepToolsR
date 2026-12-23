@@ -33,7 +33,8 @@ def parse_arguments(args=None):
             # "    multiBigwigSummaryR      - extract scores from bigwig files. Output used for plotCorrelation or plotPCA",
             # "    correctGCBiasR           - corrects GC bias from bam file. Don't use it with ChIP data",
             "    bamCoverageR             - fast native (htslib) BAM -> bigWig coverage, multicore",
-            "    bigWigOperationsR        - operations on bigWig files (info, scale, merge)",
+            "    bigWigOperationsR        - operations on bigWig files (info, transform,",
+            "                               scale, merge, compare)",
             # "    bamCompareR              - computes log2 ratio and other operations of read coverage of two samples per bins or regions",
             # "    bigwigCompareR           - computes log2 ratio and other operations from bigwig scores of two samples per bins or regions",
             # "    bigwigAverageR           - computes average from bigwig scores of multiple samples per bins or regions",
@@ -76,8 +77,9 @@ def parse_arguments(args=None):
         help='Intermediate precision for the native heatmap rasteriser.')
     options.add_argument(
         '--countUnit', choices=list(config.COUNT_UNITS),
-        help='Default bamCoverageR --countUnit: auto (default; read, or '
-             'fragment with --extendReads or --collapse), read (each '
+        help='Default bamCoverageR --countUnit: auto (default; fragment with '
+             '--extendReads, --collapse center or a stranded --collapse '
+             '5prime/3prime, else read), read (each '
              'alignment counts) or fragment (a proper pair counts once).')
     run_options.add_config_option(options, default=argparse.SUPPRESS)
     run_options.add_processor_option(options, default=None)
@@ -97,6 +99,24 @@ def parse_arguments(args=None):
         help='Glyph hinting for plot text. off (default): exact text spacing, '
              'identical in PDF, SVG and PNG; on: crisper small text in raster '
              'output, with spacing snapped to whole pixels.')
+    options.add_argument(
+        '--pptxMerge', metavar='N|none|default', type=_pptx_merge,
+        default=argparse.SUPPRESS,
+        help='PowerPoint (.pptx) plots: shapes that look the same become one '
+             'shape when more than N of them share a group (0: every set of '
+             'two or more; none: never merge; default 2000).')
+    options.add_argument(
+        '--pptxMergeScope', choices=[*config.PPTX_MERGE_SCOPES, 'default'],
+        default=argparse.SUPPRESS,
+        help='PowerPoint (.pptx) plots: what forms a set of shapes to merge: '
+             'shapes in one group (default), shapes that touch, or the whole '
+             'figure.')
+    options.add_argument(
+        '--pptxPrecision', metavar='PT|none|default', type=_pptx_precision,
+        default=argparse.SUPPRESS,
+        help='PowerPoint (.pptx) plots: round outline coordinates to this '
+             'grid in points (e.g. 0.01) for smaller files; none (default) '
+             'keeps full precision.')
 
     describe = subparsers.add_parser(
         'describe', help='Describe plot groups, series and colour slots as JSON.')
@@ -115,6 +135,32 @@ def parse_arguments(args=None):
                        help='Maximum bytes for the session caches.')
 
     return parser
+
+
+def _pptx_merge(value):
+    if value in ('none', 'default'):
+        return value
+    try:
+        count = int(value)
+    except ValueError:
+        count = -1
+    if count < 0:
+        raise argparse.ArgumentTypeError(
+            'expected a non-negative integer, none or default')
+    return count
+
+
+def _pptx_precision(value):
+    if value in ('none', 'default'):
+        return value
+    try:
+        points = float(value)
+    except ValueError:
+        points = math.nan
+    if not (math.isfinite(points) and points > 0):
+        raise argparse.ArgumentTypeError(
+            'expected a positive number of points, none or default')
+    return points
 
 
 def _process_options(args):
@@ -151,13 +197,21 @@ def _process_options(args):
     if args.textHinting is not None:
         text_hinting = (config.default_text_hinting()
                         if args.textHinting == 'default' else args.textHinting)
+    pptx, invalid_pptx = config.load_pptx_options(config.read_stored(path))
+    for flag, key in (('pptxMerge', 'pptx_merge'),
+                      ('pptxMergeScope', 'pptx_merge_scope'),
+                      ('pptxPrecision', 'pptx_precision')):
+        value = getattr(args, flag, None)
+        if value is not None:
+            pptx[key] = (config.PPTX_DEFAULTS[key] if value == 'default'
+                         else None if value == 'none' else value)
     # deeptoolsr options is the sole writer: it writes the full expanded
     # schema (defaults overlaid with the user's file and any requested
     # changes) so options.txt is self-documenting, but only when that differs
     # from the file; "_invalid" alone never triggers a write.
     persisted = config.build_persisted_options(
         options, font_family=font_family, font_multiplier=font_multiplier,
-        text_hinting=text_hinting, path=path)
+        text_hinting=text_hinting, pptx=pptx, path=path)
     stored = config.read_stored(path)
     saved = stored is None or _without_invalid(stored) != _without_invalid(persisted)
     if saved:
@@ -177,6 +231,13 @@ def _process_options(args):
     print('Font family: {}'.format(', '.join(style.font_family)))
     print('Font size multiplier: {}'.format(style.font_multiplier))
     print('Text hinting: {}'.format(style.text_hinting))
+    print('PowerPoint merge: {}'.format(config.pptx_text(pptx['pptx_merge'])))
+    print('PowerPoint merge scope: {}'.format(pptx['pptx_merge_scope']))
+    print('PowerPoint precision: {}'.format(
+        config.pptx_text(pptx['pptx_precision'])))
+    for key in invalid_pptx:
+        print('Note: the invalid {} in options.txt was replaced by {}.'.format(
+            key, config.pptx_text(pptx[key])))
     invalid = persisted.get(config.INVALID_KEY)
     if invalid and saved:
         print('Note: some malformed settings in options.txt were ignored '

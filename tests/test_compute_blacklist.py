@@ -1,5 +1,6 @@
 """computeMatrixR --blackListFileName with --blackListMode and --featureTouchStrand."""
 import gzip
+import re
 
 import numpy as np
 import pytest
@@ -212,12 +213,12 @@ def test_regions_shorter_than_a_bin_are_dropped(tmp_path, ramp, capsys):
         rows = compute(tmp_path, ramp, regions, None, extra=extra)
         assert list(rows) == ['long']
         err = capsys.readouterr().err
-        assert "Skipped 2 regions shorter than the bin size (after the unscaled 5'/3' parts)." in err
+        assert re.search(r"\b2 regions shorter than the bin size", err)
         assert 'Skipping...' not in err
     compute(tmp_path, ramp, regions, None, extra=['--quiet'])
     assert 'shorter' not in capsys.readouterr().err
     compute(tmp_path, ramp, regions, None, extra=['--verbose'])
-    assert 'short2 chr1:4000:4099. Skipping...' in capsys.readouterr().err
+    assert 'short2 chr1:4000:4099' in capsys.readouterr().err
     # --unscaled5prime counts: 1000 bp minus 900 unscaled leaves 100 bp, 950 leaves 50.
     rows = compute(tmp_path, ramp, [('a', 1000, 2000, '+'), ('b', 3000, 3950, '+')], None,
                    extra=['-b', '0', '-a', '0', '-m', '1000', '-bs', '100', '--unscaled5prime', '900'])

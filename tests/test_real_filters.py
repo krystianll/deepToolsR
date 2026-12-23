@@ -71,13 +71,13 @@ def blocks(read):
     return out
 
 
-def bases(read):
-    return {pos for start, end in blocks(read) for pos in range(start, end)}
+def bases(aligned):
+    return {pos for start, end in aligned for pos in range(start, end)}
 
 
-def touches(read, regions):
+def touches(aligned, regions):
     return any(start < r_end and r_start < end
-               for start, end in blocks(read) for r_start, r_end in regions)
+               for start, end in aligned for r_start, r_end in regions)
 
 
 def depth(units):
@@ -88,24 +88,47 @@ def depth(units):
     return {pos: float(count) for pos, count in counts.items()}
 
 
-def fragment(mates, dovetail=True):
-    """[start, end) of a proper pair, counted as one fragment.
+def fragment(mates):
+    """Observed 5'-to-5' span for this fixture's complete proper pairs."""
+    if len(mates) != 2 or not all(read.is_proper_pair for read in mates):
+        return None
+    forward, reverse = sorted(mates, key=lambda read: read.is_reverse)
+    if forward.is_reverse or not reverse.is_reverse:
+        return None
+    start, end = blocks(forward)[0][0], blocks(reverse)[-1][1]
+    return (start, end) if start < end else None
 
-    Inward-facing: forward start to reverse end. Dovetailed (the reverse mate
-    starts left of the forward mate and overlaps it): leftmost to rightmost
-    aligned base, or None with dovetail=False (--countUnit read places its
-    reads as single reads). None for mates that face outward without
-    overlapping.
-    """
-    forward = [read for read in mates if not read.is_reverse]
-    reverse = [read for read in mates if read.is_reverse]
-    assert len(forward) == len(reverse) == 1 and forward[0].is_proper_pair
-    forward, reverse = forward[0], reverse[0]
-    if forward.reference_start <= reverse.reference_start:
-        return forward.reference_start, reverse.reference_end
-    if dovetail and reverse.reference_end > forward.reference_start:
-        return reverse.reference_start, max(forward.reference_end, reverse.reference_end)
-    return None
+
+def placed_blocks(mates, span):
+    """Clip each mate of a proper pair at its partner's 5' end (any start order)."""
+    if span is None:
+        return [(read, blocks(read)) for read in mates]
+    start, end = span
+    return [(read, [(max(a, start), min(b, end)) for a, b in blocks(read)
+                    if a < end and start < b]) for read in mates]
+
+
+def overlap_units(mates):
+    span = fragment(mates)
+    placed = placed_blocks(mates, span)
+    return [placed] if span else [[piece] for piece in placed]
+
+
+def extended_units(mates, length, *, fragments):
+    span = fragment(mates)
+    if span:
+        return [set(range(*span))] * (1 if fragments else len(mates))
+    units = []
+    for read in mates:
+        aligned = blocks(read)
+        start, end = aligned[0][0], aligned[-1][1]
+        if read.is_paired:
+            units.append(bases(aligned))
+        elif read.is_reverse:
+            units.append(set(range(max(0, min(start, end - length)), end)))
+        else:
+            units.append(set(range(start, max(end, start + length))))
+    return [set().union(*units)] if fragments else units
 
 
 def transcript_strand(read):
@@ -208,21 +231,18 @@ def test_zero_denominator_names_what_removed_the_reads(tmp_path, capsys, name):
     chrom = SPANS[name][0]
     white = ["--whiteListFileName", bed(tmp_path, "white", (chrom, 100, 200))]
     for method in ("CPM", "RPKM"):
-        with pytest.raises(SystemExit, match=r"normalization denominator is zero \(nothing left "
-                                             r"after filtering: --whiteListFileName, read filters\)"):
+        with pytest.raises(SystemExit, match=r"(?s)denominator.*--whiteListFileName"):
             coverage(tmp_path, capsys, name, "bam", 1, *white, "--filterByOverlap",
                      "--normalizeUsing", method, "--normalizationDenominator", "filtered")
         # The library denominator is unaffected: an all-zero track and a warning.
         text, warnings = coverage(tmp_path, capsys, name, "cram", 4, *white, "--filterByOverlap",
                                   "--normalizeUsing", method)
         assert text and not nonzero(text) and len(warnings) == 1
-        with pytest.raises(SystemExit, match=r"normalization denominator is zero \(nothing left "
-                                             r"after filtering: --ignoreForNormalization\)"):
+        with pytest.raises(SystemExit, match=r"(?s)denominator.*--ignoreForNormalization"):
             coverage(tmp_path, capsys, name, "bam", 1, "--normalizeUsing", method,
                      "--ignoreForNormalization", chrom)
     for mode in MODES.values():
-        with pytest.raises(SystemExit, match=r"BPM denominator is zero \(nothing left after "
-                                             r"filtering: --whiteListFileName, read filters\)"):
+        with pytest.raises(SystemExit, match=r"(?s)BPM.*denominator.*--whiteListFileName"):
             coverage(tmp_path, capsys, name, "bam", 1, *white, *mode, "--normalizeUsing", "BPM")
 
 
@@ -240,7 +260,8 @@ def test_mask_zeroes_exactly_the_listed_bases(tmp_path, capsys, name, kind, thre
     chrom, regions = inner_regions(name)
     listed = {pos for start, end in regions for pos in range(start, end)}
     path = bed(tmp_path, "regions", *[(chrom, *region) for region in regions])
-    plain = depth(bases(read) for mates in reads_by_pair(name) for read in mates)
+    plain = depth(bases(aligned) for mates in reads_by_pair(name)
+                  for _, aligned in placed_blocks(mates, fragment(mates)))
     assert listed & set(plain) and set(plain) - listed
     text, _ = coverage(tmp_path, capsys, name, kind, threads, bs=1)
     assert per_base(text) == plain
@@ -255,12 +276,12 @@ def test_mask_zeroes_exactly_the_listed_bases(tmp_path, capsys, name, kind, thre
 def test_filter_by_overlap_keeps_or_drops_whole_fragments(tmp_path, capsys, name, kind, threads):
     chrom, regions = inner_regions(name)
     path = bed(tmp_path, "regions", *[(chrom, *region) for region in regions])
-    pairs = reads_by_pair(name)
-    touching = [any(touches(read, regions) for read in mates) for mates in pairs]
-    assert 0 < sum(touching) < len(pairs)
+    units = [unit for mates in reads_by_pair(name) for unit in overlap_units(mates)]
+    touching = [any(touches(aligned, regions) for _, aligned in unit) for unit in units]
+    assert 0 < sum(touching) < len(units)
     for option, keep in (("--whiteListFileName", True), ("--blackListFileName", False)):
-        expected = depth(bases(read) for mates, touched in zip(pairs, touching)
-                         if touched == keep for read in mates)
+        expected = depth(bases(aligned) for unit, touched in zip(units, touching)
+                         if touched == keep for _, aligned in unit)
         text, _ = coverage(tmp_path, capsys, name, kind, threads, option, path,
                            "--filterByOverlap", bs=1)
         assert per_base(text) == expected, option
@@ -284,14 +305,15 @@ def test_intron_whitelist_keeps_fragments_touching_introns_by_strand(
     path = bed(tmp_path, "introns", *[("chr22", start, end, ".", 0, "+" if strand > 0 else "-")
                                       for (start, end), strand in sorted(introns.items())])
     want = 1 if touch == "sense" else -1
+    units = [unit for mates in pairs for unit in overlap_units(mates)]
     kept = []
-    for mates in pairs:
-        strand = transcript_strand(mates[0]) * want
+    for unit in units:
+        strand = transcript_strand(unit[0][0]) * want
         regions = [region for region, sign in introns.items() if sign == strand]
-        if any(touches(read, regions) for read in mates):
-            kept.append(mates)
-    assert 0 < len(kept) < len(pairs)
-    expected = depth(bases(read) for mates in kept for read in mates)
+        if any(touches(aligned, regions) for _, aligned in unit):
+            kept.append(unit)
+    assert 0 < len(kept) < len(units)
+    expected = depth(bases(aligned) for unit in kept for _, aligned in unit)
     text, _ = coverage(tmp_path, capsys, "pointseq_slice", kind, threads,
                        "--whiteListFileName", path, "--filterByOverlap",
                        "--strandedness", "reverse", "--featureTouchStrand", touch, bs=1)
@@ -309,15 +331,23 @@ def collapsed(start, end, reverse, how):
 @pytest.mark.parametrize("kind,threads", RUNS)
 @pytest.mark.parametrize("name", SPANS)
 def test_collapse_places_one_base_per_fragment(tmp_path, capsys, name, kind, threads, how):
+    # A fragment's 5'/3' end needs a strand: read 1's (--strandedness forward).
+    stranded = how != "center"
+
+    def reverse(read):
+        return read.is_reverse != (stranded and read.is_paired and read.is_read2)
+
     units = []
     for mates in reads_by_pair(name):
-        if len(mates) == 2 and fragment(mates):  # its forward mate's orientation
-            units.append(collapsed(*fragment(mates), False, how))
+        span = fragment(mates)
+        if span:  # a fragment takes read 1's strand
+            units.append(collapsed(*span, reverse(next(r for r in mates if r.is_read1)), how))
         else:
-            units.extend(collapsed(read.reference_start, read.reference_end,
-                                   read.is_reverse, how) for read in mates)
+            units.append(set().union(*(collapsed(aligned[0][0], aligned[-1][1], reverse(read), how)
+                                       for read, aligned in placed_blocks(mates, span))))
+    strand = ["--strandedness", "forward"] if stranded else []
     text, _ = coverage(tmp_path, capsys, name, kind, threads, "--collapse", how,
-                       "--countUnit", "fragment", bs=1)
+                       "--countUnit", "fragment", *strand, bs=1)
     assert per_base(text) == depth(units)
 
 
@@ -325,16 +355,8 @@ def test_collapse_places_one_base_per_fragment(tmp_path, capsys, name, kind, thr
 @pytest.mark.parametrize("name", SPANS)
 def test_extend_reads_fills_fragments(tmp_path, capsys, name, kind, threads):
     length = 200
-    units = []
-    for mates in reads_by_pair(name):
-        if len(mates) == 2 and fragment(mates):
-            units.append(set(range(*fragment(mates))))
-            continue
-        for read in mates:  # from the 5' end, never shorter than the read
-            span = max(length, read.reference_end - read.reference_start)
-            start, end = ((read.reference_end - span, read.reference_end) if read.is_reverse
-                          else (read.reference_start, read.reference_start + span))
-            units.append(set(range(max(start, 0), end)))
+    units = [unit for mates in reads_by_pair(name)
+             for unit in extended_units(mates, length, fragments=True)]
     text, _ = coverage(tmp_path, capsys, name, kind, threads, "--extendReads", str(length),
                        "--countUnit", "fragment", bs=1)
     assert per_base(text) == depth(units)
@@ -344,10 +366,10 @@ def test_extend_reads_fills_fragments(tmp_path, capsys, name, kind, threads):
 @pytest.mark.parametrize("kind,threads", RUNS)
 @pytest.mark.parametrize("name", SPANS)
 def test_read_mode_collapse_places_each_dovetailed_mate(tmp_path, capsys, name, kind, threads, how):
-    """--countUnit read: every alignment, a dovetailed pair's mates included,
-    collapses within its own aligned span."""
-    units = [collapsed(read.reference_start, read.reference_end, read.is_reverse, how)
-             for mates in reads_by_pair(name) for read in mates]
+    """Each read collapses within its aligned span after clipping adapter overhangs."""
+    units = [collapsed(aligned[0][0], aligned[-1][1], read.is_reverse, how)
+             for mates in reads_by_pair(name)
+             for read, aligned in placed_blocks(mates, fragment(mates)) if aligned]
     text, _ = coverage(tmp_path, capsys, name, kind, threads, "--collapse", how,
                        "--countUnit", "read", bs=1)
     assert per_base(text) == depth(units)
@@ -356,19 +378,10 @@ def test_read_mode_collapse_places_each_dovetailed_mate(tmp_path, capsys, name, 
 @pytest.mark.parametrize("kind,threads", RUNS)
 @pytest.mark.parametrize("name", SPANS)
 def test_read_mode_extends_each_dovetailed_mate(tmp_path, capsys, name, kind, threads):
-    """--countUnit read: an inward pair fills its fragment twice; a dovetailed
-    pair's mates extend on their own."""
+    """Both mates of a proper pair fill the observed fragment span."""
     length = 200
-    units = []
-    for mates in reads_by_pair(name):
-        if len(mates) == 2 and fragment(mates, dovetail=False):
-            units += [set(range(*fragment(mates, dovetail=False)))] * 2
-            continue
-        for read in mates:
-            span = max(length, read.reference_end - read.reference_start)
-            start, end = ((read.reference_end - span, read.reference_end) if read.is_reverse
-                          else (read.reference_start, read.reference_start + span))
-            units.append(set(range(max(start, 0), end)))
+    units = [unit for mates in reads_by_pair(name)
+             for unit in extended_units(mates, length, fragments=False)]
     text, _ = coverage(tmp_path, capsys, name, kind, threads, "--extendReads", str(length),
                        "--countUnit", "read", bs=1)
     assert per_base(text) == depth(units)

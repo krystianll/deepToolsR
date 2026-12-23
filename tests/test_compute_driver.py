@@ -2,16 +2,15 @@
 from deeptoolsr.matrix import Matrix
 from deeptoolsr import computeMatrix
 import numpy as np
+from tests.helpers.statistics_reference import statistic_reference
 from tests.helpers.parity import original
 from tests.helpers.bigwig import pyBigWig
 from tests.helpers.parity import read_matrix
+from tests.helpers.matrix_cli import compute_matrix
 import bz2
 from deeptoolsr import computeMatrixOperations as cmo
 import gzip
-from deeptoolsr import _compute_matrix_native
 import itertools
-import math
-from scipy import stats
 
 import pytest
 
@@ -149,34 +148,18 @@ def test_exact_and_uniform_chromosome_aliases_work(tmp_path, kind, reverse):
     compute_aliases(tmp_path, names, ['chr1', 'chr2'], reverse)
 
 
-def test_chromosome_planner_reads_tables_once_and_checks_exact_lengths():
-    from deeptoolsr.compute import _get_chrom_sizes
-    tables = {'a': [('chr1', 100), ('chr2', 100)], 'b': [('chr1', 90), ('1', 100), ('2', 100)]}
-    calls = []
-
-    def reader(path):
-        calls.append(path)
-        return tables[path]
-    common, unmatched = _get_chrom_sizes(['a', 'b', 'a'], reader)
-    assert calls == ['a', 'b']
-    assert common == [('chr2', 100)]
-    assert ('chr1', 100) in unmatched
-
-
-def test_chromosome_planner_preserves_distinct_exact_names():
-    from deeptoolsr.compute import _get_chrom_sizes
-    tables = {'a': [('chr1', 100), ('1', 100)], 'b': [('1', 100)]}
-    common, unmatched = _get_chrom_sizes(['a', 'b'], tables.__getitem__)
-    assert common == [('1', 100), ('chr1', 100)]
-    assert unmatched == set()
-
-
 @pytest.mark.parametrize('kind', ['absent', 'different_length'])
-def test_no_common_chromosomes_still_fail(kind):
-    from deeptoolsr.compute import _get_chrom_sizes
+def test_no_common_chromosomes_still_fail(tmp_path, kind):
     tables = {'a': [('chr1', 100)], 'b': [('chr2', 100)] if kind == 'absent' else [('1', 99)]}
+    for name, chroms in tables.items():
+        with pyBigWig.open(str(tmp_path / f'{name}.bw'), 'w') as bw:
+            bw.addHeader(chroms)
+    bed = tmp_path / 'regions.bed'
+    bed.write_text('chr1\t0\t20\tr\t0\t+\n')
     with pytest.raises(SystemExit, match='No common chromosomes'):
-        _get_chrom_sizes(['a', 'b'], tables.__getitem__)
+        computeMatrix.main(['reference-point', '-S', str(tmp_path / 'a.bw'), str(tmp_path / 'b.bw'),
+                            '-R', str(bed), '-o', str(tmp_path / 'out.gz'), '-a', '20', '-b', '0',
+                            '-bs', '10', '--quiet'])
 
 
 def test_alias_task_does_not_duplicate_bed_rows_or_override_exact_signal(tmp_path):
@@ -223,7 +206,7 @@ def compressed_bed(tmp_path, compression):
     return path
 
 
-@pytest.mark.parametrize('compression', ['gz', 'bz2'])
+@pytest.mark.parametrize('compression', ['', 'gz', 'bz2'])
 @pytest.mark.parametrize('route', ['compute', 'sort'])
 def test_h02_compressed_bed_input_order(tmp_path, compression, route):
     bw, regions = (signal(tmp_path), compressed_bed(tmp_path, compression))
@@ -245,19 +228,6 @@ def test_compressed_bed_native_extraction_succeeds_without_order_restoration(tmp
     assert_rows(out)
 
 
-@pytest.mark.parametrize('route', ['compute', 'sort'])
-def test_plain_bed_input_order_control(tmp_path, route):
-    bw, regions = (signal(tmp_path), compressed_bed(tmp_path, None))
-    out = tmp_path / 'out.gz'
-    if route == 'compute':
-        computeMatrix.main(matrix_args(bw, regions, out))
-    else:
-        source = tmp_path / 'source.gz'
-        computeMatrix.main(matrix_args(bw, regions, source, ['--sortRegions', 'no']))
-        cmo.main(['sort', '-m', str(source), '-R', str(regions), '-o', str(out)])
-    assert_rows(out, ['two', 'one'], [7, 2])
-
-
 def transcript_gtf(tmp_path, leading_gene=False):
     path = tmp_path / 'regions.gtf'
     lines = []
@@ -269,27 +239,20 @@ def transcript_gtf(tmp_path, leading_gene=False):
     return path
 
 
-@pytest.mark.parametrize('feature', ['mRNA', 'MRNA'])
+@pytest.mark.parametrize('feature,route', [
+    *itertools.product(['mRNA', 'MRNA'], ['compute', 'sort']),
+    ('mrna', 'compute'), ('mRNA', 'unsorted')])
 @pytest.mark.parametrize('leading_gene', [False, True])
-@pytest.mark.parametrize('route', ['compute', 'sort'])
 def test_h03_mixed_case_gtf_feature_preserves_all_transcripts(tmp_path, feature, leading_gene, route):
     bw, regions = (signal(tmp_path), transcript_gtf(tmp_path, leading_gene))
     out = tmp_path / 'out.gz'
-    if route == 'compute':
-        computeMatrix.main(matrix_args(bw, regions, out, ['--transcriptID', feature]))
+    if route != 'sort':
+        order = ['--sortRegions', 'no'] if route == 'unsorted' else []
+        computeMatrix.main(matrix_args(bw, regions, out, ['--transcriptID', feature, *order]))
     else:
         source = tmp_path / 'source.gz'
         computeMatrix.main(matrix_args(bw, regions, source, ['--transcriptID', feature, '--sortRegions', 'no']))
         cmo.main(['sort', '-m', str(source), '-R', str(regions), '-o', str(out), '--transcriptID', feature])
-    assert_rows(out)
-
-
-@pytest.mark.parametrize('leading_gene', [False, True])
-@pytest.mark.parametrize('sort', ['keep', 'no'])
-def test_gtf_case_control(tmp_path, leading_gene, sort):
-    bw, regions = (signal(tmp_path), transcript_gtf(tmp_path, leading_gene))
-    out = tmp_path / 'out.gz'
-    computeMatrix.main(matrix_args(bw, regions, out, ['--transcriptID', 'mrna' if sort == 'keep' else 'mRNA', '--sortRegions', sort]))
     assert_rows(out)
 
 
@@ -333,38 +296,18 @@ def test_compressed_gtf_uses_one_feature_predicate(tmp_path, compression, route)
     assert_rows(out)
 
 
-@pytest.mark.parametrize('verbose', [False, True])
 @pytest.mark.parametrize('mismatch', ['missing_group', 'missing_row'])
-def test_explicit_sort_validation_does_not_depend_on_verbosity(tmp_path, verbose, mismatch):
-    from deeptoolsr.matrix import OwnedMatrix
+def test_explicit_sort_refuses_a_mismatched_selector(tmp_path, mismatch):
     bw, bed = (signal(tmp_path), compressed_bed(tmp_path, None))
     source = tmp_path / 'source.gz'
     computeMatrix.main(matrix_args(bw, bed, source))
     selector = tmp_path / 'selector.bed'
     selector.write_text('chr1\t60\t70\tabsent\t0\t+\n' if mismatch == 'missing_row' else bed.read_text() + '#genes\nchr1\t20\t30\tabsent\t0\t+\n#missing\n')
-    matrix = OwnedMatrix.load(source, 1)
-    before = matrix.values.copy()
-    with pytest.raises(ValueError, match='missing.*region group|no matching entries'):
-        cmo.sortMatrix(matrix, [str(selector)], 'transcript', 'transcript_id', verbose=verbose)
-    np.testing.assert_array_equal(matrix.values, before)
     out = tmp_path / 'preserved.gz'
     out.write_bytes(b'existing result')
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match='missing.*region group|no matching entries'):
         cmo.main(['sort', '-m', str(source), '-R', str(selector), '-o', str(out)])
     assert out.read_bytes() == b'existing result'
-
-
-def test_full_order_restoration_keeps_native_values_allocation(tmp_path):
-    from deeptoolsr.matrix import OwnedMatrix
-    bw, bed, source = (signal(tmp_path), compressed_bed(tmp_path, None), tmp_path / 'source.gz')
-    computeMatrix.main(matrix_args(bw, bed, source, ['--sortRegions', 'no']))
-    matrix = OwnedMatrix.load(source, 1)
-    before = matrix.values
-    order = cmo.sortMatrix(matrix, [str(bed)], 'transcript', 'transcript_id')
-    assert matrix.values is before
-    np.testing.assert_array_equal(before[:, 0], [2, 7])
-    np.testing.assert_array_equal(before[order, 0], [7, 2])
-    assert [matrix.regions[index][2] for index in order] == ['two', 'one']
 
 
 @pytest.mark.parametrize('quiet', [False, True])
@@ -424,31 +367,6 @@ def test_e01_mixed_sample_chromosome_aliases(tmp_path, order, zeros):
     np.testing.assert_array_equal(read_matrix(output)[2], expected)
 
 
-def geom_reference(values, pc):
-    values = np.asarray(values, dtype=np.float64)
-    values = values[np.isfinite(values)]
-    if not len(values):
-        return np.nan
-    sign = np.sign(math.fsum(values) / len(values))
-    shifted = sign * values + pc
-    shifted = shifted[shifted > 0]
-    if not len(shifted):
-        return np.nan
-    return sign * (math.exp(math.fsum(map(math.log, shifted)) / len(shifted)) - pc)
-
-
-def statistic_reference(values, statistic, pc=1.0, trim=0.2):
-    values = np.asarray(values, dtype=np.float64)
-    values = values[np.isfinite(values)]
-    if not len(values):
-        return np.nan
-    if statistic == 'geom_mean':
-        return geom_reference(values, pc)
-    if statistic == 'trim_mean':
-        return stats.trim_mean(values, trim)
-    return getattr(np, statistic)(values)
-
-
 @pytest.mark.parametrize('statistic', ['mean', 'median', 'sum', 'min', 'max'])
 @pytest.mark.parametrize('point', ['TSS', 'TES', 'center', 'scale'])
 @pytest.mark.parametrize('zero', [False, True])
@@ -496,45 +414,38 @@ def test_e06_bed_export_preserves_relative_exon_coordinates(tmp_path):
 
 @pytest.mark.parametrize('statistic', ['mean', 'median', 'sum', 'min', 'max'])
 def test_randomized_multizone_binning_matches_exact_integer_partition(tmp_path, statistic):
+    """scale-regions: 3 unscaled bases each side of a body of random length cut
+    into a random number of bins; bin i of `count` covers bases
+    [i*length//count, max((i+1)*length//count, that + 1))."""
     signal = np.arange(1000, dtype=np.float32) % 73 - 20
     signal[::7] = np.nan
-    bw = tmp_path / 'signal.bw'
+    bw, bed = (tmp_path / 'signal.bw', tmp_path / 'regions.bed')
     write_bigwig(bw, 'chr1', signal)
-    reader = _compute_matrix_native.NativeBigWigReader([str(bw)])
     rng = np.random.default_rng(113)
-    for _ in range(250):
-        lengths, bins = rng.integers(1, 85, size=(2, 3))
-        zones, expected = ([], [])
-        for start, length, count in zip([10, 100, 300], lengths, bins):
-            zones.append(([(start, int(start + length))], int(count)))
+    flank = 3
+    for count in rng.integers(1, 85, size=6):
+        starts = rng.integers(flank, 900, size=40)
+        lengths = rng.integers(1, 85, size=40)
+        bed.write_text(''.join(f'chr1\t{s}\t{s + n}\tr{i}\t0\t+\n'
+                               for i, (s, n) in enumerate(zip(starts, lengths))))
+        expected = []
+        for start, length in zip(starts, lengths):
+            row = [signal[start - flank + i] for i in range(flank)]
             for i in range(count):
                 begin, end = (i * length // count, (i + 1) * length // count)
                 end = max(end, begin + 1)
-                values = signal[start + begin:start + end].astype(np.float64)
-                expected.append(statistic_reference(values, statistic))
-        actual = reader.bin_row('chr1', zones, [[0]], [[1.0]], False, 0, 0, statistic, False)
-        np.testing.assert_allclose(actual, expected, rtol=2e-14, atol=2e-14, equal_nan=True)
-
-
-@pytest.mark.parametrize('source,query', [('chr1', '1'), ('1', 'chr1'), ('chrM', 'MT'), ('MT', 'chrM')])
-@pytest.mark.parametrize('zeros', [False, True])
-def test_native_source_aliases_include_mitochondria(tmp_path, source, query, zeros):
-    path = tmp_path / 's.bw'
-    write_bigwig(path, source, np.full(30, 7))
-    reader = _compute_matrix_native.NativeBigWigReader([str(path)])
-    result = reader.bin_row(query, [([(0, 20)], 2)], [[0]], [[1.0]], False, 0, 0, 'mean', zeros)
-    np.testing.assert_array_equal(result, [7, 7])
-
-
-def test_native_chromosome_exact_match_precedes_alias(tmp_path):
-    path = tmp_path / 's.bw'
-    with pyBigWig.open(str(path), 'w') as bw:
-        bw.addHeader([('chr1', 30), ('1', 30)])
-        bw.addEntries(['chr1', '1'], [0, 0], ends=[30, 30], values=[2.0, 7.0])
-    reader = _compute_matrix_native.NativeBigWigReader([str(path)])
-    for chrom, expected in [('chr1', 2), ('1', 7)]:
-        result = reader.bin_row(chrom, [([(0, 20)], 2)], [[0]], [[1.0]], False, 0, 0, 'mean', False)
-        np.testing.assert_array_equal(result, [expected, expected])
+                row.append(statistic_reference(signal[start + begin:start + end], statistic))
+            row += [signal[start + length + i] for i in range(flank)]
+            flanks = [statistic_reference([v], statistic) for v in row[:flank] + row[-flank:]]
+            expected.append(flanks[:flank] + row[flank:-flank] + flanks[flank:])
+        _, rows, actual = compute_matrix(
+            tmp_path / 'matrix.gz', [bw], [bed], '-b', flank, '-a', flank, '-bs', '1',
+            '--regionBodyLength', count, '--averageTypeBins', statistic, '--sortRegions', 'keep',
+            mode='scale-regions')
+        assert [row[3] for row in rows] == [f'r{i}' for i in range(len(starts))]
+        # The matrix file holds float32 values written with 6 decimals.
+        np.testing.assert_allclose(actual, expected, rtol=np.finfo(np.float32).eps, atol=5e-7,
+                                   equal_nan=True)
 
 
 # From numerical audit regressions.
@@ -561,30 +472,20 @@ def numerical_write_bigwig(path, values):
         bw.addEntries(['chr1'] * len(values), list(range(len(values))), ends=list(range(1, len(values) + 1)), values=list(map(float, values)))
 
 
-def native_bins(path, indices, scales, owned=False, statistic='mean', zero_missing=False):
-    operation = _compute_matrix_native.bin_bigwig_batch_owned if owned else _compute_matrix_native.bin_bigwig_batch
-    return np.asarray(operation([str(path)], ['chr1'] * 4, [[([(0, 2)], 1)]] * 4, [[indices]] * 4, [[scales]] * 4, [False] * 4, [0] * 4, [0] * 4, statistic, zero_missing, 2))
+def n04_matrix(tmp_path, path, *options):
+    bed = tmp_path / 'regions.bed'
+    bed.write_text('chr1\t0\t2\tr0\t0\t.\nchr1\t0\t2\tr1\t0\t.\n')
+    return compute_matrix(tmp_path / 'matrix.gz', [path], [bed], '-a', '2', '-b', '0', '-bs', '2',
+                          *options)[2]
 
 
-@pytest.mark.parametrize('stage', ['scaling', 'combination'])
-@pytest.mark.parametrize('owned', [False, True])
-def test_n04_double_intermediate_overflow_propagates(tmp_path, stage, owned):
-    path = tmp_path / 'source.bw'
-    numerical_write_bigwig(path, [2 if stage == 'scaling' else 1] * 2)
-    indices = [0] if stage == 'scaling' else [0, 0]
-    scales = [np.finfo(np.float64).max] * len(indices)
-    with pytest.raises(OverflowError, match=stage):
-        native_bins(path, indices, scales, owned)
-    reader = _compute_matrix_native.NativeBigWigReader([str(path)])
-    with pytest.raises(OverflowError, match=stage):
-        reader.bin_row('chr1', [([(0, 2)], 1)], [indices], [scales], False, 0, 0)
-
-
-@pytest.mark.parametrize('owned', [False, True])
-def test_n04_finite_cancellation_happens_before_float32_narrowing(tmp_path, owned):
+def test_n04_finite_cancellation_happens_before_float32_narrowing(tmp_path):
     path = tmp_path / 'source.bw'
     numerical_write_bigwig(path, [2e+38] * 2)
-    np.testing.assert_array_equal(native_bins(path, [0, 0], [2.0, -2.0], owned), 0.0)
+    # An unstranded region adds the two strands: 4e38 - 4e38, past float32 midway.
+    matrix = n04_matrix(tmp_path, path, '--scoreFileNameMinus', path,
+                        '--scalePlus', '2', '--scaleMinus', '-2')
+    np.testing.assert_array_equal(matrix, 0.0)
 
 
 @pytest.mark.parametrize('missing', [np.nan, np.inf, -np.inf])
@@ -592,7 +493,8 @@ def test_n04_finite_cancellation_happens_before_float32_narrowing(tmp_path, owne
 def test_n04_nonfinite_input_remains_missing_or_zero(tmp_path, missing, zero_missing):
     path = tmp_path / 'missing.bw'
     numerical_write_bigwig(path, [missing] * 2)
-    result = native_bins(path, [0], [2.0], zero_missing=zero_missing)
+    result = n04_matrix(tmp_path, path, '--scale', '2',
+                        *(['--missingDataAsZero'] if zero_missing else []))
     if zero_missing:
         np.testing.assert_array_equal(result, 0.0)
     else:

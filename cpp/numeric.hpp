@@ -34,6 +34,41 @@ struct CompensatedSum {
     double value() const { return sum + correction; }
 };
 
+// log2(numerator / denominator) without first rounding the ratio: for large
+// operands a tiny fold change would round to exactly one. `difference` is
+// numerator - denominator, computed by the caller from the unshifted operands
+// so pseudocounts do not cancel precision. NaN when undefined (zero operand,
+// opposite signs); the log-domain fallback covers ratios outside log1p's domain.
+inline double log2_ratio(double numerator, double denominator, double difference) {
+    if (denominator == 0 || numerator == 0 ||
+        std::signbit(numerator) != std::signbit(denominator))
+        return missing_value();
+    const double relative = difference / denominator;
+    return std::isfinite(relative) && relative > -1
+        ? std::log1p(relative) / std::log(2.0)
+        : (std::log(std::abs(numerator)) - std::log(std::abs(denominator))) / std::log(2.0);
+}
+
+// The per-element two-track formulas of computeMatrixOperationsR and
+// bigWigOperationsR transform: a - b, (a+pa)/(b+pb), log2 of it and the
+// reciprocal ratio (r if r >= 1 else -1/r). NaN when undefined (x/0, log2 of
+// a ratio <= 0, the reciprocal of 0); other non-finite results (overflow) are left to the caller.
+enum class BinaryOp { Difference = 0, Ratio = 1, Log2FC = 2, ReciprocalRatio = 3 };
+inline double binary_value(BinaryOp op, double a, double b, double pa, double pb) {
+    if (op == BinaryOp::Difference) return a - b;
+    const double numerator = a + pa, denominator = b + pb;
+    if (denominator == 0 || (op == BinaryOp::ReciprocalRatio && numerator == 0)) return missing_value();
+    if (op == BinaryOp::Log2FC) return log2_ratio(numerator, denominator, (a - b) + (pa - pb));
+    const double ratio = numerator / denominator;
+    return op == BinaryOp::ReciprocalRatio && !(ratio >= 1) ? -1.0 / ratio : ratio;
+}
+
+// The midpoint of two neighbouring order statistics (an even-count median).
+inline double midpoint(double lower, double upper) {
+    return std::signbit(lower) == std::signbit(upper)
+        ? lower + (upper - lower) * .5 : lower * .5 + upper * .5;
+}
+
 // Relative shifted logs avoid cancellation when the pseudocount dominates
 // the signal. The matching inverse uses expm1, with a log-domain fallback
 // when an intermediate exponential would overflow despite a small pc.
@@ -139,9 +174,7 @@ inline double order_statistic(std::vector<double> &scratch, Statistic op, double
         std::nth_element(scratch.begin(), scratch.begin() + middle, scratch.end());
         const double upper = scratch[middle];
         if (count & 1) return upper;
-        const double lower = *std::max_element(scratch.begin(), scratch.begin() + middle);
-        return std::signbit(lower) == std::signbit(upper)
-            ? lower + (upper - lower) * .5 : lower * .5 + upper * .5;
+        return midpoint(*std::max_element(scratch.begin(), scratch.begin() + middle), upper);
     }
     if (op != Statistic::TrimMean) throw std::invalid_argument("not an order statistic");
     const auto tail = trim_count(count, trim);

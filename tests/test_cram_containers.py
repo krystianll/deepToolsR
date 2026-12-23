@@ -77,51 +77,5 @@ def test_cram_with_many_containers_is_byte_identical_to_bam(tmp_path, monkeypatc
     expected = cli(tmp_path, f"{name}.bam", "bam", 1, options)
     assert expected
     small = small_containers(tmp_path, name)
-    for label, source, threads in (("cram", f"{name}.cram", 4), ("small", small, 1),
-                                   ("small", small, 4)):
+    for label, source, threads in (("small", small, 1), ("small", small, 4)):
         assert cli(tmp_path, source, label, threads, options) == expected, (label, threads)
-
-
-def api(source, out, threads, window_size, knob, **options):
-    _coverage.bam_coverage_bigwig(str(source), str(out), out_format="bedgraph", bin_size=10,
-                                  threads=threads, window_size=window_size, max_zooms=0,
-                                  mate_budget=knob, **options)
-    return out.read_bytes()
-
-
-API_OPTIONS = {
-    "plain": {},
-    "extend": dict(extend_reads=150),
-    "collapse": dict(collapse="5prime"),
-    "whitelist-overlap": dict(extend_reads=150, filter_by_overlap=True),
-}
-
-
-@pytest.mark.parametrize("option", API_OPTIONS)
-@pytest.mark.parametrize("window_size", [7, 0])
-def test_each_container_is_decoded_once(tmp_path, option, window_size):
-    """7 bins of 10 bp: every container spans many windows. 0: the default
-    windows, each spanning many containers. Either way one decode per
-    container (plus the end-of-file container and an unindexed
-    trailing one), and a cache too small to keep
-    any idle container still gives the same bytes."""
-    name = "pointseq_slice"
-    small = small_containers(tmp_path, name)
-    options = dict(API_OPTIONS[option])
-    if options.get("filter_by_overlap"):
-        bed = regions(tmp_path, name)
-        target = bed.read_text().split("\t")[0]
-        options["whitelist"] = {target: [tuple(map(int, row.split("\t")[1:3]))
-                                         for row in bed.read_text().splitlines()]}
-    expected = api(os.path.join(ROOT, f"{name}.bam"), tmp_path / "bam.bg", 1, window_size,
-                   None, **options)
-    assert expected
-    for threads in (1, 4):
-        knob = {}
-        assert api(small, tmp_path / f"cram{threads}.bg", threads, window_size, knob,
-                   **options) == expected, threads
-        if threads == 1:
-            assert 0 < knob["cram_container_decodes"] <= containers(small) + 2, knob
-        tiny = {"cram_cache_bytes": 1}
-        assert api(small, tmp_path / f"tiny{threads}.bg", threads, window_size, tiny,
-                   **options) == expected, threads

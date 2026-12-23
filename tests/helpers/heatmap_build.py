@@ -1,6 +1,8 @@
 """Build heatmaps in tests through the production projection and preparation."""
 
+import argparse
 from dataclasses import replace
+from pathlib import Path
 
 import matplotlib
 
@@ -13,6 +15,10 @@ from deeptoolsr.plotting.prepared import prepare_matrix
 from deeptoolsr.plotting.matrix_figure import build_matrix_figure
 from deeptoolsr.plotting.rendering import save_figure_atomic
 from deeptoolsr.plotting.text_layout import ExtentCache
+from deeptoolsr.matrix import Matrix
+from tests.helpers.plot_data import plot_data
+
+HEATMAP_DATA = Path(__file__).parents[1] / 'test_heatmapper'
 
 
 # These are the former direct-rendering defaults, which differ from the
@@ -86,3 +92,28 @@ def render_heatmap(data, output_path=None, *, image_format='png', threads=1,
                 figure, str(output_path), dpi=spec.dpi,
                 image_format=image_format)
     return figure, solution
+
+
+def render_heatmap_matrix(matrix_name, **kwargs):
+    """Render a test_heatmapper matrix through render_heatmap."""
+    matrix = Matrix.load(str(HEATMAP_DATA / matrix_name), threads=1)
+    group_labels = kwargs.pop('group_labels', None)
+    sort_method = kwargs.pop('sort_method', None)
+    colors = kwargs.pop('colorMapDict', {
+        'colorMap': ['Reds'], 'colorList': None, 'colorNumber': 256,
+        'missingDataColor': 'black', 'alpha': 1.0})
+    original_rc = matplotlib.rcParams.copy()
+    try:
+        show_summary_plot = kwargs.pop('showSummaryPlot', 'off')
+        dpi = kwargs.pop('dpi', 100)
+        kwargs.setdefault('style', run_options.resolve_run_options(
+            argparse.Namespace(config='auto', numberOfProcessors=1),
+            plotting=True).style)
+        kwargs.setdefault('threads', 1)
+        return render_heatmap(
+            plot_data(matrix, group_labels=group_labels,
+                      sort_method=sort_method), colorMapDict=colors,
+            showSummaryPlot=show_summary_plot, image_format='png', dpi=dpi,
+            **kwargs)
+    finally:
+        matplotlib.rcParams.update(original_rc)

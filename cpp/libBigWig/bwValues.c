@@ -419,8 +419,17 @@ error:
     return NULL;
 }
 
+//deepToolsR: the decode loop sees every item of a chromosome's blocks, so it
+//names a malformed interval (empty, unsorted, overlapping) in *fault
+static bwOverlappingIntervals_t *getOverlappingIntervalsCore(bigWigFile_t *fp, bwOverlapBlock_t *o, uint32_t tid, uint32_t ostart, uint32_t oend, bwIntervalFault_t *fault);
+
 //Returns NULL on error
 bwOverlappingIntervals_t *bwGetOverlappingIntervalsCore(bigWigFile_t *fp, bwOverlapBlock_t *o, uint32_t tid, uint32_t ostart, uint32_t oend) {
+    bwIntervalFault_t fault;
+    return getOverlappingIntervalsCore(fp, o, tid, ostart, oend, &fault);
+}
+
+static bwOverlappingIntervals_t *getOverlappingIntervalsCore(bigWigFile_t *fp, bwOverlapBlock_t *o, uint32_t tid, uint32_t ostart, uint32_t oend, bwIntervalFault_t *fault) {
     uint64_t i;
     uint16_t j;
     int compressed = 0, rv;
@@ -431,7 +440,10 @@ bwOverlappingIntervals_t *bwGetOverlappingIntervalsCore(bigWigFile_t *fp, bwOver
     float value;
     bwDataHeader_t hdr;
     bwOverlappingIntervals_t *output = calloc(1, sizeof(bwOverlappingIntervals_t));
+    uint32_t prevStart = 0, prevEnd = 0; //deepToolsR: previous item of this chromosome
+    int havePrev = 0;
 
+    fault->reason = BW_INTERVAL_OK;
     if(!output) goto error;
 
     if(!o) return output;
@@ -518,8 +530,16 @@ bwOverlappingIntervals_t *bwGetOverlappingIntervalsCore(bigWigFile_t *fp, bwOver
                 break;
             }
 
-            //deepToolsR: reject empty/reversed intervals (also a wrapped start+span)
-            if(end <= start) goto error;
+            //deepToolsR: reject empty/reversed intervals (also a wrapped start+span),
+            //unsorted and overlapping ones; blocks arrive in file order
+            if(end <= start || (havePrev && start < prevEnd)) {
+                fault->reason = end <= start ? BW_INTERVAL_EMPTY :
+                                start < prevStart ? BW_INTERVAL_UNSORTED : BW_INTERVAL_OVERLAP;
+                fault->prevStart = prevStart; fault->prevEnd = prevEnd;
+                fault->start = start; fault->end = end;
+                goto error;
+            }
+            prevStart = start; prevEnd = end; havePrev = 1;
             if(end <= ostart || start >= oend) continue;
             //Push the overlap
             output = pushIntervals(output, start, end, value);
@@ -617,7 +637,11 @@ error:
 // mistaken for successful empty reads or cleared by a later internal read.
 int bwGetOverlappingIntervalsChecked(bigWigFile_t *fp, const char *chrom,
                                     uint32_t start, uint32_t end,
-                                    bwOverlappingIntervals_t **output) {
+                                    bwOverlappingIntervals_t **output,
+                                    bwIntervalFault_t *fault) {
+    bwIntervalFault_t ignored;
+    if(!fault) fault = &ignored;
+    fault->reason = BW_INTERVAL_OK;
     if(!output) return 1;
     *output = NULL;
     if(!fp || !fp->hdr || !fp->cl || fp->type != 0 || end < start) return 1;
@@ -630,16 +654,16 @@ int bwGetOverlappingIntervalsChecked(bigWigFile_t *fp, const char *chrom,
         return fp->hdr->nBasesCovered ? 1 : 0;
     bwOverlapBlock_t *blocks = bwGetOverlappingBlocks(fp, chrom, start, end);
     if(!blocks) return 1;
-    *output = bwGetOverlappingIntervalsCore(fp, blocks, tid, start, end);
+    *output = getOverlappingIntervalsCore(fp, blocks, tid, start, end, fault);
     destroyBWOverlapBlock(blocks);
-    return *output ? 0 : 1;
+    return *output ? 0 : (fault->reason ? 2 : 1);
 }
 
 // Legacy API retains its NULL-on-empty-or-error contract. New consumers should
 // use the checked API above rather than infer success from a NULL pointer.
 bwOverlappingIntervals_t *bwGetOverlappingIntervals(bigWigFile_t *fp, const char *chrom, uint32_t start, uint32_t end) {
     bwOverlappingIntervals_t *output = NULL;
-    bwGetOverlappingIntervalsChecked(fp, chrom, start, end, &output);
+    bwGetOverlappingIntervalsChecked(fp, chrom, start, end, &output, NULL);
     return output;
 }
 

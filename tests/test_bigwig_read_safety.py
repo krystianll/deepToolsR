@@ -13,37 +13,45 @@ import numpy as np
 from tests.helpers.bigwig import pyBigWig
 import pytest
 
-from deeptoolsr import _bigwig, _compute_matrix_native, bigWigOperations
+from deeptoolsr import api, bigWigOperations
+from tests.helpers.matrix_cli import compute_matrix, run_tool_child
+from tests.helpers.parity import read_matrix
 
 
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("zero_missing", [False, True])
 def test_empty_sparse_and_absent_chromosome_queries_are_successful(tmp_path, empty, zero_missing):
-    path = tmp_path / "signal.bw"
+    path, bed = tmp_path / "signal.bw", tmp_path / "regions.bed"
     with pyBigWig.open(str(path), "w") as writer:
         writer.addHeader([("chr1", 1000)], maxZooms=0)
         if not empty:
             writer.addEntries(["chr1"], [100], ends=[200], values=[7.])
-    reader = _compute_matrix_native.NativeBigWigReader([str(path)])
-    for chrom, start in [("chr1", 300), ("absent", 100)]:
-        actual = reader.bin_row(chrom, [[[(start, start + 20)], 2]],
-                                [[0]], [[1.]], False, 0, 0, "mean", zero_missing)
-        np.testing.assert_array_equal(actual, [0., 0.] if zero_missing else [np.nan, np.nan])
-    # A previous empty query must not affect a later populated query.
-    actual = reader.bin_row("chr1", [[[(100, 120)], 2]],
-                            [[0]], [[1.]], False, 0, 0, "mean", zero_missing)
-    expected = [7., 7.] if not empty else [0., 0.] if zero_missing else [np.nan, np.nan]
-    np.testing.assert_array_equal(actual, expected)
+    # An earlier empty or absent-chromosome region must not affect a later populated one.
+    bed.write_text("chr1\t300\t320\tsparse\t0\t+\nabsent\t100\t120\tabsent\t0\t+\n"
+                   "chr1\t100\t120\tpopulated\t0\t+\n")
+    _, rows, values = compute_matrix(tmp_path / "matrix.gz", [path], [bed],
+                                     "-b", "0", "-a", "20", "-bs", "10",
+                                     *(["--missingDataAsZero"] if zero_missing else []))
+    assert [row[3] for row in rows] == ["sparse", "populated"]  # absent from the track
+    missing = [0., 0.] if zero_missing else [np.nan, np.nan]
+    np.testing.assert_array_equal(values, [missing, missing if empty else [7., 7.]])
 
 
-def test_empty_bigwig_remains_valid_for_scale_merge_and_info(tmp_path):
+def bigwig_info(path, capsys):
+    capsys.readouterr()
+    bigWigOperations.main(["info", str(path)])
+    fields = (line.split(":", 1) for line in capsys.readouterr().out.splitlines())
+    return {key.strip(): value.strip() for key, value in fields}
+
+
+def test_empty_bigwig_remains_valid_for_scale_merge_and_info(tmp_path, capsys):
     source, scaled, merged = (tmp_path / name for name in ("empty.bw", "scaled.bw", "merged.bw"))
     with pyBigWig.open(str(source), "w") as writer:
         writer.addHeader([("chr1", 1000)], maxZooms=0)
     bigWigOperations.main(["scale", "-b", str(source), "-o", str(scaled), "-s", "2", "--zoomLevels", "0"])
     bigWigOperations.main(["merge", "-b", str(source), "-o", str(merged), "--zoomLevels", "0"])
-    assert _bigwig.bigwig_info(str(source))["nBasesCovered"] == 0
-    assert _bigwig.bigwig_info(str(scaled))["nBasesCovered"] == 0
+    assert bigwig_info(source, capsys)["basesCovered"] == "0"
+    assert bigwig_info(scaled, capsys)["basesCovered"] == "0"
     with pyBigWig.open(str(merged)) as reader:
         np.testing.assert_array_equal(reader.values("chr1", 0, 1000), np.zeros(1000))
 
@@ -188,6 +196,40 @@ def test_damaged_bigwig_operation_must_abort(tmp_path, coverage_damaged_track, c
     assert output.read_bytes() == b'previous successful result'
 
 
+# A bigWig's intervals are sorted and disjoint per chromosome (UCSC
+# bedGraphToBigWig and pyBigWig refuse anything else); a file written without
+# those checks is refused by every reader, never given a value rule.
+MALFORMED = {
+    "overlapping": ([0, 5], [10, 20], "overlapping"),
+    "unsorted": ([10, 0], [20, 5], "sorted"),
+    "empty": ([0, 10], [10, 10], "empty"),
+}
+
+
+@pytest.mark.parametrize("reader", ["transform", "matrix", "region_signal"])
+@pytest.mark.parametrize("case", MALFORMED)
+def test_malformed_intervals_are_refused(tmp_path, case, reader):
+    starts, ends, reason = MALFORMED[case]
+    path, output = tmp_path / "in.bw", tmp_path / "out.bg"
+    with pyBigWig.open(str(path), "w") as writer:
+        writer.addHeader([("chr1", 30)], maxZooms=0)
+        writer.addEntries(["chr1"] * 2, starts, ends=ends, values=[2.0, 4.0], validate=False)
+    output.write_bytes(b"previous successful result")
+    with pytest.raises((SystemExit, RuntimeError, ValueError)) as error:
+        if reader == "transform":
+            bigWigOperations.main(["transform", "-b", str(path), "-o", str(output), "--mean",
+                                   "-bs", "1", "-of", "bedgraph"])
+        elif reader == "matrix":
+            bed = tmp_path / "regions.bed"
+            bed.write_text("chr1\t0\t30\tr\t0\t+\n")
+            compute_matrix(output, [path], [bed], "-b", "0", "-a", "30", "-bs", "10")
+        else:
+            api.region_signal([str(path)], ["chr1"], [0], [30])
+    message = str(error.value)
+    assert reason in message and "in.bw" in message and "chr1" in message, message
+    assert output.read_bytes() == b"previous successful result"
+
+
 # From read validation regressions.
 
 @pytest.fixture()
@@ -204,21 +246,43 @@ def validation_bigwig_tree_fixture(tmp_path):
     return source
 
 
-CHILD = "\nimport json, sys\ntry:\n    import resource\n    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\nexcept ImportError:\n    pass\nfrom deeptoolsr import _bigwig, _compute_matrix_native\ntry:\n    if sys.argv[2] == 'info':\n        result = _bigwig.bigwig_info(sys.argv[1])\n        assert result['nBasesCovered'] == 100 and result['mean'] == 7\n    else:\n        reader = _compute_matrix_native.NativeBigWigReader([sys.argv[1]])\n        result = reader.bin_row('chr1', [[[(100, 200)], 2]], [[0]], [[1.]],\n                                False, 0, 0, 'mean', False)\n        assert result.tolist() == [7., 7.]\nexcept (ValueError, RuntimeError, OverflowError) as error:\n    print(type(error).__name__, str(error))\n    sys.exit(7)\n"
-
-
 def run_bigwig_child(path, consumer):
-    # The child prints file-derived text; a Windows pipe would default to cp1252.
-    env = dict(os.environ, PYTHONIOENCODING='utf-8')
-    return subprocess.run([sys.executable, '-c', CHILD, str(path), consumer], capture_output=True, text=True,
-                          encoding='utf-8', timeout=8, env=env)
+    """bigWigOperationsR info or computeMatrixR on chr1:100-200 (7.0) in a fresh
+    interpreter; returns (process, the values it reports or None)."""
+    if consumer == 'info':
+        child = run_tool_child('bigWigOperations', 'info', path)
+        if child.returncode:
+            return child, None
+        fields = dict(line.split(':', 1) for line in child.stdout.splitlines())
+        return child, {key.strip(): value.strip() for key, value in fields.items()}
+    bed, output = path.with_name('regions.bed'), path.with_name('matrix.gz')
+    bed.write_text('chr1\t100\t200\tr\t0\t+\n')
+    child = run_tool_child('computeMatrix', 'reference-point', '-S', path, '-R', bed,
+                           '-o', output, '-b', '0', '-a', '100', '-bs', '50', '--quiet')
+    return child, None if child.returncode else read_matrix(output)[2].tolist()
+
+
+def assert_reads(path, consumer):
+    child, result = run_bigwig_child(path, consumer)
+    assert child.returncode == 0, (child.returncode, child.stdout, child.stderr)
+    if consumer == 'info':
+        assert result['basesCovered'] == '100' and result['mean'] == '7', result
+    else:
+        assert result == [[7., 7.]]
+
+
+def assert_refused(path, consumer):
+    """A clear error naming the file, never a crash or silently wrong values."""
+    child, _ = run_bigwig_child(path, consumer)
+    assert child.returncode == 1, (child.returncode, child.stdout, child.stderr)
+    assert path.name in child.stderr and 'Traceback' not in child.stderr, child.stderr
+    return child
 
 
 @pytest.mark.usefixtures('validation_isolated_config')
 @pytest.mark.parametrize('consumer', ['info', 'matrix'])
 def test_valid_bigwig_tree_fixture(validation_bigwig_tree_fixture, consumer):
-    child = run_bigwig_child(validation_bigwig_tree_fixture, consumer)
-    assert child.returncode == 0, (child.returncode, child.stdout, child.stderr)
+    assert_reads(validation_bigwig_tree_fixture, consumer)
 
 
 @pytest.mark.usefixtures('validation_isolated_config')
@@ -259,8 +323,7 @@ def test_bad_bigwig_tree_must_raise_instead_of_crashing(validation_bigwig_tree_f
         struct.pack_into('<H', data, leaf + 2, 1)
         struct.pack_into('<Q', data, leaf + 4 + key_size, leaf)
     validation_bigwig_tree_fixture.write_bytes(data)
-    child = run_bigwig_child(validation_bigwig_tree_fixture, consumer)
-    assert child.returncode == 7, (child.returncode, child.stdout, child.stderr)
+    assert_refused(validation_bigwig_tree_fixture, consumer)
 
 
 def wrap_tree(data, kind, levels=1):
@@ -309,8 +372,10 @@ def test_real_internal_trees_and_excessive_depth(validation_bigwig_tree_fixture,
         with pyBigWig.open(str(validation_bigwig_tree_fixture)) as reader:
             assert reader.chroms() == {'chr1': 1000, 'chr2': 1000}
             np.testing.assert_array_equal(reader.values('chr1', 100, 200), np.full(100, 7.0))
-    child = run_bigwig_child(validation_bigwig_tree_fixture, consumer)
-    assert child.returncode == (7 if levels >= 64 else 0), (child.returncode, child.stdout, child.stderr)
+    if levels >= 64:
+        assert_refused(validation_bigwig_tree_fixture, consumer)
+    else:
+        assert_reads(validation_bigwig_tree_fixture, consumer)
 
 
 @pytest.mark.usefixtures('validation_isolated_config')
@@ -338,8 +403,7 @@ def test_malformed_tree_sizes_and_tags(validation_bigwig_tree_fixture, damage, c
         struct.pack_into('<H', data, 6, 1)
         data = data[:68]
     validation_bigwig_tree_fixture.write_bytes(data)
-    child = run_bigwig_child(validation_bigwig_tree_fixture, consumer)
-    assert child.returncode == 7, (child.returncode, child.stdout, child.stderr)
+    assert_refused(validation_bigwig_tree_fixture, consumer)
 
 
 @pytest.mark.usefixtures('validation_isolated_config')
@@ -349,13 +413,13 @@ def test_chromosome_name_that_is_not_utf8_is_an_error(validation_bigwig_tree_fix
     chromosome_tree = struct.unpack_from('<Q', data, 8)[0]
     data[chromosome_tree + 32 + 4 + 1] = 0xAD  # "chr1" -> "c\xadr1"
     validation_bigwig_tree_fixture.write_bytes(data)
-    child = run_bigwig_child(validation_bigwig_tree_fixture, consumer)
-    assert child.returncode == 7, (child.returncode, child.stdout, child.stderr)
-    assert child.stdout.startswith('RuntimeError') and 'not valid UTF-8 (c\ufffdr1)' in child.stdout
+    child = assert_refused(validation_bigwig_tree_fixture, consumer)
+    assert 'not valid UTF-8 (c\ufffdr1)' in child.stderr
 
 
 @pytest.mark.usefixtures('validation_isolated_config')
-def test_bigwig_without_chromosomes_is_not_written(validation_bigwig_tree_fixture, tmp_path):
+def test_bigwig_without_chromosomes_is_not_written(validation_bigwig_tree_fixture, tmp_path,
+                                                   capsys):
     # libBigWig divides by the chromosome count (SIGFPE on x86_64).
     data = bytearray(validation_bigwig_tree_fixture.read_bytes())
     chromosome_tree = struct.unpack_from('<Q', data, 8)[0]
@@ -365,7 +429,7 @@ def test_bigwig_without_chromosomes_is_not_written(validation_bigwig_tree_fixtur
     struct.pack_into('<Q', data, index + 8, 0)  # no items
     struct.pack_into('<H', data, index + 48 + 2, 0)  # an empty root
     validation_bigwig_tree_fixture.write_bytes(data)
-    assert _bigwig.bigwig_info(str(validation_bigwig_tree_fixture))['chroms'] == {}
+    assert bigwig_info(validation_bigwig_tree_fixture, capsys)['chromCount'] == '0'
     output = tmp_path / 'out.bw'
     child = subprocess.run(
         [sys.executable, '-c', 'from deeptoolsr.bigWigOperations import main; main()', 'scale',

@@ -6,23 +6,9 @@ import sys
 
 import pytest
 
-from deeptoolsr.parallel import parallel_map
-
-
-def test_parallel_map_passes_the_inner_budget_and_preserves_order():
-    assert parallel_map(lambda item, inner: (item, inner), range(5), 3) == [
-        (item, 1) for item in range(5)]
-    assert parallel_map(lambda item, inner: (item, inner), [7], 4) == [(7, 4)]
-    assert parallel_map(lambda item, inner: (item, inner), [7, 8], 1) == [
-        (7, 1), (8, 1)]
-
-
-def test_parallel_map_rejects_invalid_budget():
-    with pytest.raises(ValueError, match='positive'):
-        parallel_map(lambda item, inner: item, [1], 0)
-
 
 # From audit regressions.
+
 
 @pytest.fixture()
 def io_native_backends(monkeypatch):

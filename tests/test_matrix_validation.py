@@ -12,28 +12,11 @@ import pytest
 
 from deeptoolsr.matrix import Matrix
 from deeptoolsr.matrix_validation import validate_matrix_header
+from tests.helpers.matrix_header import matrix_header
 
 
 native_io = pytest.importorskip('deeptoolsr._compute_matrix_io')
-native_stream = pytest.importorskip('deeptoolsr._compute_matrix_stream')
-native_transform = pytest.importorskip('deeptoolsr._transform')
 native_compute = pytest.importorskip('deeptoolsr._compute_matrix_native')
-
-
-def _header(rows=1, bins=2):
-    return {
-        'group_boundaries': [0, rows],
-        'sample_boundaries': [0, bins],
-        'group_labels': ['group'],
-        'sample_labels': ['sample'],
-        'bin size': [1],
-        'upstream': [1],
-        'body': [0],
-        'downstream': [1],
-        'unscaled 5 prime': [0],
-        'unscaled 3 prime': [0],
-        'ref point': ['TSS'],
-    }
 
 
 def _write(path, header, row='chr1\t0\t2\tr\t0\t+\t1\t2\n'):
@@ -43,12 +26,12 @@ def _write(path, header, row='chr1\t0\t2\tr\t0\t+\t1\t2\n'):
 
 
 @pytest.mark.parametrize('parameters', [
-    {**_header(), 'group_boundaries': [1, 1]},
-    {**_header(), 'group_boundaries': [0, 1, 0],
+    {**matrix_header(), 'group_boundaries': [1, 1]},
+    {**matrix_header(), 'group_boundaries': [0, 1, 0],
      'group_labels': ['a', 'b']},
-    {**_header(), 'sample_boundaries': [0, 0]},
-    {**_header(), 'sample_labels': []},
-    {**_header(), 'bin size': [1, 2]},
+    {**matrix_header(), 'sample_boundaries': [0, 0]},
+    {**matrix_header(), 'sample_labels': []},
+    {**matrix_header(), 'bin size': [1, 2]},
 ])
 def test_header_rejects_invalid_schema(parameters):
     with pytest.raises(ValueError):
@@ -65,7 +48,7 @@ def test_header_rejects_invalid_schema(parameters):
 def test_matrix_readers_reject_malformed_rows(tmp_path, monkeypatch,
                                               processors, row):
     path = tmp_path / 'bad.gz'
-    _write(path, _header(), row)
+    _write(path, matrix_header(), row)
     with pytest.raises((ValueError, RuntimeError, OverflowError)):
         Matrix.load(path, threads=processors)
 
@@ -74,61 +57,14 @@ def test_matrix_invariants_survive_optimized_python(tmp_path):
     code = (
         'import numpy as np; '
         'from deeptoolsr.matrix import OwnedMatrix; '
-        'from tests.test_matrix_validation import _header; '
-        'OwnedMatrix.from_compute(_header(), np.empty((1, 2)), [])'
+        'from tests.helpers.matrix_header import matrix_header; '
+        'OwnedMatrix.from_compute(matrix_header(), np.empty((1, 2)), [])'
     )
     result = subprocess.run(
         [sys.executable, '-O', '-c', code], cwd=os.getcwd(),
         capture_output=True, text=True)
     assert result.returncode != 0
     assert 'ValueError' in result.stderr
-
-
-def test_native_io_validates_boundaries_before_allocation(tmp_path):
-    path = tmp_path / 'one.gz'
-    _write(path, _header())
-    with pytest.raises(RuntimeError):
-        native_io.read_matrix(str(path), 1, 2, [1, 1], 1)
-    with pytest.raises(RuntimeError):
-        native_io.read_matrix(str(path), 1, 2, [0, 1], 1, 0)
-
-
-def test_native_transform_validates_all_ranges():
-    matrix = np.ones((2, 4), dtype=np.float32)
-    with pytest.raises(RuntimeError):
-        native_transform.scale_rows(matrix, [0, 5], [0], [4], 0, 1)
-    with pytest.raises(RuntimeError):
-        native_transform.scale_rows(matrix, [0, 4], [0], [5], 0, 1)
-    with pytest.raises(RuntimeError):
-        native_transform.binary_combine(
-            matrix, matrix.copy(), [0, 4], [1.0], 9, 0, 1)
-    with pytest.raises(RuntimeError):
-        native_transform.combine([matrix, matrix.copy()], 9, 1)
-
-
-def test_native_stream_validates_schema_before_opening_output(tmp_path):
-    output = tmp_path / 'must-not-exist.gz'
-    with pytest.raises(RuntimeError):
-        native_stream.filter_values(
-            'missing.gz', str(output), [0, 1], [0, 3, 2], [0],
-            0, 0, False, 0.0, False, 0.0, 1)
-    assert not output.exists()
-
-
-def test_native_compute_validates_specs_before_opening_bigwig():
-    with pytest.raises((ValueError, OverflowError)):
-        native_compute.bin_bigwig_batch(
-            ['missing.bw'], ['chr1'], [[([(0, 10)], 2)]],
-            [[[0]]], [[[1.0]]], [False], [-1], [0], 'mean', False, 1)
-    with pytest.raises((ValueError, OverflowError)):
-        native_compute.bin_bigwig_batch(
-            ['missing.bw'], ['chr1'], [[([(10, 0)], 2)]],
-            [[[0]]], [[[1.0]]], [False], [0], [0], 'mean', False, 1)
-    with pytest.raises((ValueError, OverflowError)):
-        native_compute.bin_bigwig_batch(
-            ['missing.bw'], ['chr1'], [[([(0, 10)], 2)]],
-            [[[0]]], [[[float('nan')]]], [False], [0], [0],
-            'mean', False, 1)
 
 
 # From audit followup 2026 09 12.

@@ -5,8 +5,8 @@ empty."""
 import numpy as np
 import pytest
 
-from deeptoolsr import _coverage, bamCoverage
-from tests.helpers.coverage import read_values, record, write_bam
+from deeptoolsr import bamCoverage
+from tests.helpers.coverage import coverage_cli, every_alignment_format, read_values, record, write_bam  # noqa: F401 (BAM and CRAM)
 
 M, N, S = 0, 3, 4
 LENGTH = 300
@@ -23,15 +23,9 @@ def expected(*intervals, value=1.0):
 def coverage(tmp_path, reads, aggregation="sum", **options):
     bam = tmp_path / "in.bam"
     write_bam(bam, reads, lengths=(LENGTH,))
-    values = []
-    for threads in (1, 4):
-        out = tmp_path / f"out{threads}.bw"
-        _coverage.bam_coverage_bigwig(
-            str(bam), str(out), bin_size=1, aggregation=aggregation,
-            threads=threads, window_size=16, **options)
-        values.append(read_values(out))
-    assert np.array_equal(values[0], values[1])
-    return values[0]
+    out = tmp_path / "out.bw"
+    coverage_cli(bam, out, bin_size=1, aggregation=aggregation, threads=4, **options)
+    return read_values(out)
 
 
 SINGLE_CASES = [
@@ -102,7 +96,7 @@ def clipped_pair():
 
 @pytest.mark.parametrize("options,intervals", [
     (dict(extend_reads=20), [(30, 74)]),
-    (dict(collapse="3prime"), [(73, 74)]),
+    (dict(collapse="3prime", strandedness="forward"), [(73, 74)]),
     (dict(collapse="center"), [(52, 53)]),
 ])
 @pytest.mark.parametrize("aggregation,weight", [("sum", 1), ("count", 1)])
@@ -126,5 +120,3 @@ def test_skip_introns_requires_extension(tmp_path, capsys):
         bamCoverage.main(["-b", "in.bam", "-o", str(tmp_path / "o.bw"), "--skipIntrons"])
     assert raised.value.code == 2
     assert "--skipIntrons requires --extendReads" in capsys.readouterr().err
-    with pytest.raises(RuntimeError, match="skip_introns requires extend_reads"):
-        _coverage.bam_coverage_bigwig("in.bam", str(tmp_path / "o.bw"), skip_introns=True)

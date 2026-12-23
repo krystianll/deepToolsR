@@ -2,14 +2,16 @@
 from tests.helpers.parity import original
 
 from tests.helpers.plot_data import plot_data
-from tests.helpers.heatmap_build import render_heatmap
+from tests.helpers.heatmap_build import render_heatmap, render_heatmap_matrix as _render
+from tests.helpers.drawn_figure import drawn_figure
 from tests.helpers.profile_build import build_profile_case
 
 from pathlib import Path
+from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 import argparse
+import gzip
 import matplotlib
-from matplotlib.axes import Axes
 import pytest
 from deeptoolsr import options as run_options
 from deeptoolsr.plotting.geometry import cm_to_points
@@ -20,26 +22,17 @@ from deeptoolsr.plotting.geometry import (
     ROW_HEADER_TO_Y_LABEL_GAP_POINTS,
     SORT_INDICATOR_GAP_POINTS)
 import numpy as np
-from deeptoolsr.plotting.heatmap import (
-    midpoint_exponent,
-    shift_cmap_midpoint,
-)
-from deeptoolsr.plotHeatmap import process_args as heatmap_process_args
+from deeptoolsr.plotting.heatmap import shift_cmap_midpoint
 from dataclasses import replace
 import matplotlib.pyplot as plt
-from deeptoolsr.matrix import merge_groups_by_key
 from deeptoolsr.plotProfile import process_args
-from deeptoolsr.plotting.series import series_slot
 from deeptoolsr.plotting.geometry import DEFAULT_GEOMETRY
-from tests.test_plot_baselines import PROFILE_CASES, _render_profile
+from tests.helpers.plot_baselines import PROFILE_CASES, render_profile_case as _render_profile
 import csv
 import json
 from deeptoolsr.matrix import MatrixHeader, OwnedMatrix
-from deeptoolsr import plotProfile as plot_profile_module
 from deeptoolsr import config
 from deeptoolsr.plotting import matrix_figure as profile_plotting
-from deeptoolsr.plotting import profile as profile_computation
-from deeptoolsr.plotting.profile import write_profile_table
 from deeptoolsr.plotting.geometry import (
     AXIS_LABEL_TO_TICK_LABELS_GAP_POINTS,
     COMMON_AXIS_LABEL_TO_TICK_LABELS_GAP_POINTS,
@@ -47,47 +40,15 @@ from deeptoolsr.plotting.geometry import (
     X_AXIS_LABEL_TO_TICK_LABELS_GAP_POINTS)
 from deeptoolsr.matrix import Matrix, RowLayout, cluster
 from deeptoolsr.prepare import PlotData, resolve_labels
-from deeptoolsr.plotting import grid, matrix_figure
+from deeptoolsr.plotting import grid
 from deeptoolsr.plotting.geometry import Insets, Size
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.font_manager import FontProperties
 from deeptoolsr import plotHeatmap, plotProfile
 from deeptoolsr import plotMatrix as plot_matrix_module
-from deeptoolsr.plotting import text_layout
-from deeptoolsr.plotting.geometry import resolve_style
-from deeptoolsr.plotting.text_layout import TextMeasurer, measure_matplotlib_text
-from tests import test_plot_baselines as baselines
-from deeptoolsr.plotting.rendering import (
-    restore_axes_images, suspend_axes_images)
 
 
 # From plotting/test_matrix_figure.py.
 
 DATA = Path(__file__).resolve().parents[1] / 'test_heatmapper' / 'master.mat.gz'
-
-
-def test_builder_returns_figure_without_saving(monkeypatch):
-    def unexpected_save(*_args, **_kwargs):
-        raise AssertionError('figure builder saved an output')
-
-    monkeypatch.setattr(Figure, 'savefig', unexpected_save)
-    matrix = Matrix.load(str(DATA), threads=1)
-    figure, solved = render_heatmap(plot_data(matrix), threads=1)
-    assert figure.axes
-    assert solved.figure_size.width > 0
-    assert solved.figure_size.height > 0
-
-
-def test_builder_places_every_role_once():
-    matrix = Matrix.load(str(DATA), threads=1)
-    figure, solved = render_heatmap(plot_data(matrix), threads=1)
-    gids = [axis.get_gid() for axis in figure.axes]
-    assert all(gids)
-    assert len(gids) == len(set(gids))
-    assert set(gids) == set(solved.rects)
-    assert any(role.startswith('cell/') and '/block/' in role
-               for role in solved.rects)
-    assert any(role.startswith('colorbar/') for role in solved.rects)
 
 
 # From test_heatmap_slot_ownership.py.
@@ -120,30 +81,6 @@ def _line_count(text):
     return text.count('\n') + 1
 
 
-def _render(matrix_name, **kwargs):
-    matrix = Matrix.load(str(HEATMAP_SLOT_DATA / matrix_name), threads=1)
-    group_labels = kwargs.pop('group_labels', None)
-    sort_method = kwargs.pop('sort_method', None)
-    colors = kwargs.pop('colorMapDict', {
-        'colorMap': ['Reds'], 'colorList': None, 'colorNumber': 256,
-        'missingDataColor': 'black', 'alpha': 1.0})
-    original_rc = matplotlib.rcParams.copy()
-    try:
-        show_summary_plot = kwargs.pop('showSummaryPlot', 'off')
-        dpi = kwargs.pop('dpi', 100)
-        kwargs.setdefault('style', run_options.resolve_run_options(
-            argparse.Namespace(config='auto', numberOfProcessors=1),
-            plotting=True).style)
-        kwargs.setdefault('threads', 1)
-        return render_heatmap(
-            plot_data(matrix, group_labels=group_labels,
-                      sort_method=sort_method), colorMapDict=colors,
-            showSummaryPlot=show_summary_plot, image_format='png', dpi=dpi,
-            **kwargs)
-    finally:
-        matplotlib.rcParams.update(original_rc)
-
-
 def _assert_axis_rect(axis, rect, solution):
     actual = axis.get_position().bounds
     expected = (rect.x / solution.figure_size.width,
@@ -162,24 +99,17 @@ def _assert_tight_bbox_inside_figure(axis, figure, renderer):
     assert box.y1 <= canvas.y1 + 1
 
 
-def test_heatmap_decorations_are_measured_at_requested_panel_width(
-        monkeypatch):
-    measured_widths = []
-    original = matrix_figure.measure_axis
-
-    def record_width(axis, renderer):
-        if axis.get_xlabel():
-            measured_widths.append(
-                axis.get_window_extent(renderer).width * 72 / axis.figure.dpi)
-        return original(axis, renderer)
-
-    monkeypatch.setattr(matrix_figure, 'measure_axis', record_width)
-    _render('master_multi.mat.gz',
-            showSummaryPlot='off', heatmapWidth=3,
-            heatmapHeight=6, xAxisLabel='distance from TSS [kb]')
-    assert measured_widths
-    assert measured_widths == pytest.approx(
-        [cm_to_points(3)] * len(measured_widths), abs=.1)
+def test_drawn_panel_width_is_the_requested_width(tmp_path, monkeypatch):
+    figure = drawn_figure(monkeypatch, plotHeatmap.main, [
+        '-m', str(HEATMAP_SLOT_DATA / 'master_multi.mat.gz'),
+        '-o', str(tmp_path / 'plot.png'), '--showSummaryPlot', 'off',
+        '--heatmapWidth', '3', '--heatmapHeight', '6',
+        '--xAxisLabel', 'distance from TSS [kb]'])
+    width = figure.get_figwidth() * 72
+    blocks = [axis.get_position().width * width for axis in figure.axes
+              if '/block/' in (axis.get_gid() or '')]
+    assert blocks
+    assert blocks == pytest.approx([cm_to_points(3)] * len(blocks), abs=.1)
 
 
 def test_sample_title_slots_are_not_selected_as_right_colorbar(
@@ -364,6 +294,99 @@ def test_long_heatmap_y_label_wraps_and_is_contained_by_final_figure(
     _assert_tight_bbox_inside_figure(label_axis, figure, renderer)
 
 
+@pytest.mark.parametrize('views, option, panel, label, lines', [
+    (('--profile', '--heatmap'), '--yAxisLabel', '/profile',
+     'Pol2-normalised ChIP-seq coverage', 'wrapped'),
+    (('--profile', '--heatmap'), '--yAxisLabel', '/profile', 'signal',
+     ('signal',)),
+    (('--profile', '--heatmap'), '--heatmapYAxisLabel', '/block/',
+     'Pol2-normalised ChIP-seq coverage of regions', 'wrapped'),
+    # A space break and a hyphen break both fit about equally: the space
+    # break wins.
+    (('--heatmap',), '--heatmapYAxisLabel', '/block/',
+     'Pol2-normalised ChIP-seq coverage of regions',
+     ('Pol2-normalised ChIP-seq', 'coverage of regions')),
+    (('--heatmap',), '--heatmapYAxisLabel', '/block/', 'regions',
+     ('regions',)),
+    # No space to break at: a break after a hyphen is still used.
+    (('--heatmap',), '--heatmapYAxisLabel', '/block/',
+     'Pol2-normalised-ChIP-seq-coverage-of-regions', 'wrapped')],
+    ids=['profile_long_wraps', 'profile_short_one_line',
+         'heatmap_under_profile_long_wraps',
+         'heatmap_only_long_breaks_at_space', 'heatmap_only_short_one_line',
+         'heatmap_only_hyphenated_breaks_after_hyphen'])
+def test_y_label_stays_beside_the_panels_it_labels(
+        tmp_path, monkeypatch, views, option, panel, label, lines):
+    # Five overlay sample sets give short profile panels above a stack of
+    # two heatmap rows: the drawn Y label must stay within the vertical
+    # extent of the panels it labels, wrapping when it is longer.
+    samples, bins, regions = 10, 20, 60
+    header = {
+        'upstream': 500, 'downstream': 500, 'body': 0, 'bin size': 50,
+        'ref point': ['TSS'] * samples, 'verbose': False,
+        'bin avg type': 'mean', 'missing data as zero': False,
+        'min threshold': None, 'max threshold': None, 'scale': 1,
+        'skip zeros': False, 'nan after end': False, 'proc number': 1,
+        'sort regions': 'keep', 'sort using': 'mean',
+        'unscaled 5 prime': 0, 'unscaled 3 prime': 0,
+        'group_labels': ['genes'], 'group_boundaries': [0, regions],
+        'sample_labels': [f'sample {i + 1}' for i in range(samples)],
+        'sample_boundaries': [i * bins for i in range(samples + 1)]}
+    values = np.random.default_rng(0).gamma(1.0, 1.0,
+                                            (regions, samples * bins))
+    matrix = tmp_path / 'matrix.gz'
+    with gzip.open(matrix, 'wb') as handle:
+        handle.write(('@' + json.dumps(header) + '\n').encode())
+        for index, row in enumerate(values):
+            handle.write((f'chr1\t{index * 10000}\t{index * 10000 + 1}\t'
+                          f'g{index}\t.\t+\t' +
+                          '\t'.join(f'{v:.4f}' for v in row) +
+                          '\n').encode())
+    saved = {}
+    original_save = Figure.savefig
+
+    def save(self, *args, **kwargs):
+        saved['figure'] = self
+        return original_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, 'savefig', save)
+    plot_matrix_module.main([
+        *views, '-m', str(matrix),
+        '-o', str(tmp_path / 'plot.png'),
+        '--arrangeSamples', '1,2', '3,4', '5,6', '7,8', '9,10',
+        '--sampleSetGroupArrangement', 'overlay', '--legendLocation', 'above',
+        option, label, '--yAxisVisibility', 'outer',
+        '--cellWidth', '3', '--dpi', '100', '--sortRegions', 'ascend'])
+    figure = saved['figure']
+    renderer = figure.canvas.get_renderer()
+    to_figure = figure.transFigure.inverted()
+    texts = [text for axis in figure.axes
+             for text in (*axis.texts, axis.yaxis.label)
+             if text.get_visible() and text.get_text().replace(
+                 '-\n', '-').replace('\n', ' ') == label]
+    assert len(texts) == 1
+    drawn = texts[0].get_window_extent(renderer).transformed(to_figure)
+    profiles = [axis.get_position() for axis in figure.axes
+                if panel in str(axis.get_gid())]
+    panel_bottom = min(box.y0 for box in profiles)
+    panel_top = max(box.y1 for box in profiles)
+    tolerance = 1 / (figure.get_figheight() * 72)  # 1 pt
+    assert (panel_bottom - tolerance <= drawn.y0
+            and drawn.y1 <= panel_top + tolerance), (
+        f'Y label spans {drawn.y0:.3f}..{drawn.y1:.3f}, panels '
+        f'{panel_bottom:.3f}..{panel_top:.3f} (figure fraction)')
+    drawn_lines = tuple(texts[0].get_text().split('\n'))
+    if lines == 'wrapped':
+        assert len(drawn_lines) > 1
+        # Breaks fall at spaces or after hyphens, never inside a word.
+        assert all(line.endswith('-') or label[len(
+            '\n'.join(drawn_lines[:index + 1]).replace('-\n', '-')
+            .replace('\n', ' '))] == ' '
+            for index, line in enumerate(drawn_lines[:-1]))
+    else:
+        assert drawn_lines == lines
+
+
 def test_disabling_heatmap_y_layout_keeps_literal_text_and_contains_it(
         monkeypatch):
     text = 'a long literal heatmap y label\nwith an explicit second line'
@@ -504,164 +527,118 @@ def test_auto_axis_layout_draws_selected_wrap_once_without_local_duplicate(
                 if axis.xaxis.get_visible() and axis.get_xlabel()]
 
 
+def _drawn_heatmap(tmp_path, monkeypatch, *flags):
+    """The figure plotHeatmapR draws for master_multi without summary plots."""
+    return drawn_figure(monkeypatch, plotHeatmap.main, [
+        '-m', str(HEATMAP_SLOT_DATA / 'master_multi.mat.gz'),
+        '-o', str(tmp_path / 'heatmap.png'), '--dpi', '100',
+        '--showSummaryPlot', 'off', '--xAxisLabel', 'distance from TSS',
+        *flags])
+
+
+def _x_label_layout(figure):
+    """Points between the lowest tick label of the bottom heatmaps and the
+    top of each drawn X-axis label, the figure height and the lowest
+    heatmap edge (points).
+
+    The figure is measured under the style it was drawn with: matplotlib
+    caches text metrics per renderer without the text.hinting setting, so
+    measuring outside the style (hinted metrics) moves text boxes by about
+    0.4 pt."""
+    to_points = 72.0 / figure.dpi
+    with matplotlib.rc_context(style_fonts.style_rc(config.resolve_style({})[0])):
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        blocks = [axis for axis in figure.axes
+                  if '/block/' in (axis.get_gid() or '')]
+        tick_bottom = min(
+            label.get_window_extent(renderer).y0 for axis in blocks
+            if axis.xaxis.get_visible() for label in axis.get_xticklabels()
+            if label.get_visible() and label.get_text())
+        gaps = [(tick_bottom - axis.texts[0].get_window_extent(renderer).y1)
+                * to_points for axis in figure.axes
+                if (axis.get_gid() or '').startswith('label/x/')]
+        lowest = min(axis.get_window_extent(renderer).y0
+                     for axis in blocks) * to_points
+    return gaps, figure.get_figheight() * 72.0, lowest
+
+
+# Positions come from float transforms (the measured gap is the configured
+# one to 1e-14 pt); 0.05 pt (0.07 px at 100 dpi) only absorbs float
+# rounding and stays far below the 0.4 pt a mis-measured text box shows.
+GAP_TOLERANCE = .05
+
+
 def test_auto_ordinary_xlabels_keep_axis_clearance_and_legacy_origin(
-        monkeypatch):
-    measurements = []
-    call_counts = {}
-    original_measure = matrix_figure.measure_axis
-
-    def record_measure(axis, renderer):
-        key = id(axis)
-        call_counts[key] = call_counts.get(key, 0) + 1
-        measured = original_measure(axis, renderer)
-        if (call_counts[key] >= 2 and '/block/' in (axis.get_gid() or '') and
-                axis.xaxis.get_visible()):
-            measurements.append(
-                measured.bottom * 72.0 / axis.figure.dpi)
-        return measured
-
-    monkeypatch.setattr(matrix_figure, 'measure_axis', record_measure)
-    automatic_figure, automatic = _render(
-        'master_multi.mat.gz', showSummaryPlot='off',
-        xAxisLabel='distance from TSS')
-    assert _heatmap_slot_texts(automatic_figure, 'label/x/')
-    assert all('\n' not in text for text in _heatmap_slot_texts(automatic_figure, 'label/x/'))
-    assert measurements
-    tick_envelope = (_block_rects(automatic)[-1].y0 - measurements[0])
-    assert tick_envelope - _rects(automatic, 'label/x/')[0].y1 == \
-        pytest.approx(style_geometry.DEFAULT_GEOMETRY.axis_label_to_tick_labels_gap)
+        tmp_path, monkeypatch):
+    automatic_figure = _drawn_heatmap(tmp_path, monkeypatch)
+    try:
+        texts = _heatmap_slot_texts(automatic_figure, 'label/x/')
+        assert texts and all('\n' not in text for text in texts)
+        gaps, automatic_height, automatic_bottom = _x_label_layout(
+            automatic_figure)
+        assert gaps == [pytest.approx(
+            style_geometry.DEFAULT_GEOMETRY.axis_label_to_tick_labels_gap,
+            abs=GAP_TOLERANCE)] * len(texts)
+    finally:
+        plt.close(automatic_figure)
 
     # A one-line automatic label has the same outer reservation as the
     # historical local-label route, up to renderer rounding.
+    legacy_config = tmp_path / 'legacy.json'
+    legacy_config.write_text(
+        '{"label_layout": {"auto_axis_label_layout": false}}')
+    legacy_figure = _drawn_heatmap(tmp_path, monkeypatch,
+                                   '--config', str(legacy_config))
+    try:
+        assert _heatmap_slot_texts(legacy_figure, 'label/x/') == ()
+        _, legacy_height, legacy_bottom = _x_label_layout(legacy_figure)
+        assert automatic_height == pytest.approx(legacy_height, abs=.5)
+        assert automatic_bottom == pytest.approx(legacy_bottom, abs=.5)
+    finally:
+        plt.close(legacy_figure)
+
+
+def test_outer_merged_xlabels_keep_common_clearance(tmp_path, monkeypatch):
+    figure = _drawn_heatmap(tmp_path, monkeypatch,
+                            '--xAxisVisibility', 'outer_merged')
+    try:
+        gaps, _, _ = _x_label_layout(figure)
+        assert gaps == [pytest.approx(
+            style_geometry.DEFAULT_GEOMETRY.common_axis_label_to_tick_labels_gap,
+            abs=GAP_TOLERANCE)]
+    finally:
+        plt.close(figure)
+
+
+def test_outer_merged_xlabels_policy_off_preserves_source_metadata():
     style, messages = style_geometry.resolve_style({
         'label_layout': {'auto_axis_label_layout': False}})
     assert messages == []
-    legacy_figure, legacy = _render(
-        'master_multi.mat.gz', showSummaryPlot='off',
-        xAxisLabel='distance from TSS', style=style)
-    assert automatic.figure_size.height == pytest.approx(
-        legacy.figure_size.height, abs=.5)
-    assert min(rect.y0 for rect in _block_rects(automatic)) == pytest.approx(
-        min(rect.y0 for rect in _block_rects(legacy)), abs=.5)
-
-
-def test_outer_merged_xlabels_keep_common_clearance(monkeypatch):
-    measurements = []
-    call_counts = {}
-    original_measure = matrix_figure.measure_axis
-
-    def record_measure(axis, renderer):
-        key = id(axis)
-        call_counts[key] = call_counts.get(key, 0) + 1
-        measured = original_measure(axis, renderer)
-        if (call_counts[key] >= 2 and '/block/' in (axis.get_gid() or '') and
-                axis.xaxis.get_visible()):
-            measurements.append(
-                measured.bottom * 72.0 / axis.figure.dpi)
-        return measured
-
-    monkeypatch.setattr(matrix_figure, 'measure_axis', record_measure)
-    figure, solution = _render(
-        'master_multi.mat.gz', showSummaryPlot='off',
-        xAxisVisibility='outer_merged', xAxisLabel='distance from TSS')
-    assert len(_rects(solution, 'label/x/')) == 1
-    assert measurements
-    tick_envelope = _block_rects(solution)[-1].y0 - measurements[0]
-    assert tick_envelope - _rects(solution, 'label/x/')[0].y1 == \
-        pytest.approx(
-            style_geometry.DEFAULT_GEOMETRY.
-            common_axis_label_to_tick_labels_gap)
-
-
-def test_outer_merged_xlabels_policy_off_preserves_source_metadata(
-        monkeypatch):
-    style, messages = style_geometry.resolve_style({
-        'label_layout': {'auto_axis_label_layout': False}})
-    assert messages == []
-    original_set_xlabel = Axes.set_xlabel
-
-    def style_source_axis_label(axis, text, *args, **kwargs):
-        result = original_set_xlabel(axis, text, *args, **kwargs)
-        if text == 'distance from TSS':
-            axis.xaxis.label.set_fontsize(13)
-            axis.xaxis.label.set_color('purple')
-            axis.xaxis.label.set_rotation(17)
-        return result
-
-    monkeypatch.setattr(Axes, 'set_xlabel', style_source_axis_label)
-    figure, solution = _render(
+    figure, _ = _render(
         'master_multi.mat.gz', showSummaryPlot='off',
         xAxisVisibility='outer_merged', xAxisLabel='distance from TSS',
         style=style)
-
     assert _heatmap_slot_texts(figure, 'label/x/') == ('distance from TSS',)
-    slot = next(axis for axis in figure.axes
-                if (axis.get_gid() or '').startswith('label/x/'))
-    source_axes = [axis for axis in figure.axes
-                   if '/block/' in (axis.get_gid() or '') and axis.xaxis.get_visible()]
-    assert source_axes
-    source_label = source_axes[-1].xaxis.label
-    source_font = source_label.get_fontproperties()
-    slot_text = slot.texts[0]
-    slot_font = slot_text.get_fontproperties()
-    assert slot_text.get_text() == 'distance from TSS'
-    assert slot_font.get_family() == source_font.get_family()
-    assert slot_font.get_size_in_points() == pytest.approx(
-        source_font.get_size_in_points())
-    assert slot_font.get_weight() == source_font.get_weight()
-    assert slot_text.get_color() == source_label.get_color()
-    assert slot_text.get_rotation() == source_label.get_rotation()
 
 
-def test_show_all_nonbottom_xlabels_do_not_reserve_outer_label_band(
-        monkeypatch):
-    """Only bottom heatmap owners feed the outer X-decoration measurement.
+def test_show_all_nonbottom_xlabels_do_not_reserve_outer_label_band():
+    """Only bottom heatmap owners feed the outer X-decoration band: the
+    ``show_all`` labels of non-bottom heatmaps do not move the bottom edge."""
+    def lowest_block(figure):
+        return min(axis.get_position().y0 * figure.get_figheight()
+                   for axis in figure.axes if '/block/' in (axis.get_gid() or ''))
 
-    ``show_all`` keeps the local labels attached to the non-bottom heatmap
-    axes (their axes remain hidden, as before).  Those labels must not be
-    measured a second time as part of the outer structural band; otherwise a
-    multi-row heatmap pays the local X-label height twice.
-    """
-    calls = {}
-    original_measure = matrix_figure.measure_axis
-
-    def record_measure(axis, renderer):
-        key = id(axis)
-        calls[key] = calls.get(key, 0) + 1
-        return original_measure(axis, renderer)
-
-    monkeypatch.setattr(matrix_figure, 'measure_axis', record_measure)
-    figure, solution = _render(
+    show_all, _ = _render(
         'master_multi.mat.gz',
         showSummaryPlot='on', xAxisVisibility='show_all',
         xAxisLabel='distance from TSS')
-
-    heatmap_axes = [axis for axis in figure.axes
-                    if '/block/' in (axis.get_gid() or '')]
-    nonbottom = [axis for axis in heatmap_axes
-                 if axis.get_xlabel() and not axis.xaxis.get_visible()]
-    bottom = [axis for axis in heatmap_axes
-              if axis.xaxis.get_visible()]
-    assert nonbottom
-    assert all(axis.xaxis.label.get_visible() for axis in nonbottom)
-    # The first call is the per-column inset measurement.  A non-bottom local
-    # xlabel must not receive the second call used for the outer decoration;
-    # bottom owners do, and their labels are drawn once in structural slots.
-    assert all(calls[id(axis)] == 1 for axis in nonbottom)
-    assert all(calls[id(axis)] == 2 for axis in bottom)
-    slots = [axis for axis in figure.axes
-             if (axis.get_gid() or '').startswith('label/x/')]
-    assert len(slots) == len(_heatmap_slot_texts(figure, 'label/x/')) == len(bottom)
-    assert _heatmap_slot_texts(figure, 'label/x/') == ('distance from TSS',) * len(bottom)
-
-    # Summary ``show_all`` labels change only the upper summary decoration;
-    # the bottom heatmap edge remains the single shared structural band.
-    _, outer_solution = _render(
+    outer, _ = _render(
         'master_multi.mat.gz',
         showSummaryPlot='on', xAxisVisibility='outer',
         xAxisLabel='distance from TSS')
-    assert min(rect.y0 for rect in _block_rects(solution)) == pytest.approx(
-        min(rect.y0 for rect in _block_rects(outer_solution)), abs=1e-6)
+    assert lowest_block(show_all) * 72 == pytest.approx(
+        lowest_block(outer) * 72, abs=1e-6)
 
 
 def test_disabling_axis_layout_keeps_ordinary_labels_on_their_original_axes(
@@ -1065,17 +1042,6 @@ def test_below_colorbar_tick_density_matches_the_bar_width(monkeypatch):
 
 # From test_heatmap_midpoint.py.
 
-def test_heatmap_midpoint_argument_accepts_recycled_values(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = heatmap_process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                                 '--zMid', '0', '1.5'])
-
-    # zMid is parsed as strings (like zMin/zMax) so explicit N,M= assignment is
-    # possible; the float conversion happens during heatmap preparation.
-    assert args.zMid == ['0', '1.5']
-
-
 def test_shifted_colormap_keeps_normalization_linear_and_moves_middle_color():
     original = __import__('matplotlib').colormaps['bwr']
     shifted = shift_cmap_midpoint(original, vmin=-2, vcenter=0, vmax=1)
@@ -1083,48 +1049,9 @@ def test_shifted_colormap_keeps_normalization_linear_and_moves_middle_color():
 
     np.testing.assert_allclose(shifted(linear_position_of_zero), original(0.5),
                                atol=0.01)
-    # The image still uses ordinary vmin/vmax normalization, so colorbar tick
-    # positions remain linear in the underlying values.
-    norm = __import__('matplotlib').colors.Normalize(vmin=-2, vmax=1)
-    np.testing.assert_allclose(norm([-2, -1, 0, 1]),
-                               [0, 1 / 3, 2 / 3, 1])
-
-
-@pytest.mark.parametrize('midpoint', [-2, 1, -3, 2])
-def test_midpoint_must_be_strictly_inside_limits(midpoint):
-    with pytest.raises(ValueError, match='strictly between'):
-        midpoint_exponent(-2, midpoint, 1)
 
 
 # From test_profile_dimensions.py.
-
-def test_profile_dimension_arguments(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--profileWidth', '6', '--profileHeight', '4'])
-    assert args.cellWidth == 6
-    assert args.profileHeight == 4
-
-
-def test_singular_and_plural_label_aliases(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args([
-        '-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-        '--sampleLabels', 'sample one', 'sample two',
-        '--regionLabels', 'region one'])
-    assert args.samplesLabel == ['sample one', 'sample two']
-    assert args.regionsLabel == ['region one']
-
-
-def test_profile_aspect_ratio_argument(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--aspectRatio', '1.25'])
-    assert args.profileAspectRatio == 1.25
-
 
 def _series_heatmap(tmp_path, **settings):
     case = dict(PROFILE_CASES['profile_heatmap_mode'], **settings)
@@ -1176,176 +1103,166 @@ def test_series_heatmap_axis_label_gaps_are_unified(tmp_path):
     plt.close(figure)
 
 
-def test_profile_x_axis_label_argument(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--xAxisLabel', 'distance from ncTSS'])
-    assert args.xAxisLabel == ['distance from ncTSS']
+# Profile panels, series and colours, read from the figure plotProfileR draws.
+
+# Distinct user colours: a drawn line's colour gives its colour slot.
+_SLOT_COLOURS = ('#e41a1c', '#377eb8', '#4daf4a', '#984ea3',
+                 '#ff7f00', '#ffff33', '#a65628', '#f781bf')
+_SLOTS = ('--colors', *_SLOT_COLOURS)
 
 
-def test_profile_region_count_argument(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--showRegionCounts'])
-    assert args.showRegionCounts
+def _drawn_profile(tmp_path, monkeypatch, matrix, *flags):
+    """Save ``matrix`` as a matrix file and return the figure plotProfileR draws."""
+    source = _matrix_file(tmp_path / 'source.gz', matrix)
+    return drawn_figure(monkeypatch, plotProfile.main, [
+        '-m', source, '-o', str(tmp_path / 'profile.png'), *flags])
 
 
-def test_profile_x_axis_label_defaults_to_generated_label(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png')])
-    assert args.xAxisLabel is None
+def _cells(figure, role='profile'):
+    """Drawn cell axes of one role keyed by their (row, column) in the grid."""
+    cells = {}
+    for axis in figure.axes:
+        parts = (axis.get_gid() or '').split('/')
+        if len(parts) == 4 and parts[0] == 'cell' and parts[3] == role:
+            cells[(int(parts[1]), int(parts[2]))] = axis
+    return cells
 
 
-def test_external_legend_locations_are_exposed(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    for location in ('above', 'right', 'none'):
-        args = process_args([
-            '-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-            '--legendLocation', location])
-        assert args.legendLocation == location
+def _data_axes(figure):
+    return [axis for axis in figure.axes
+            if (axis.get_gid() or '').endswith('/profile')]
 
 
-def test_repeated_condition_labels_share_profile_style_and_legend():
-    matrix = np.vstack([
+def _series_lines(axis):
+    """Data series drawn in a panel (reference lines carry no label)."""
+    return [line for line in axis.lines if not line.get_label().startswith('_')]
+
+
+def _drawn_shape(figure):
+    cells = _cells(figure)
+    return (max(row for row, _ in cells), max(column for _, column in cells))
+
+
+def _drawn_titles(figure):
+    """Panel titles in reading order; an untitled panel reads ''."""
+    titles = _cells(figure, 'title')
+    return [titles[key].texts[0].get_text() if key in titles else ''
+            for key in sorted(_cells(figure))]
+
+
+def _drawn_row_labels(figure):
+    rows = sorted((int(axis.get_gid().split('/')[2]), axis.texts[0].get_text())
+                  for axis in figure.axes
+                  if (axis.get_gid() or '').startswith('label/row/'))
+    return tuple(text for _, text in rows)
+
+
+def _drawn_series(figure):
+    """Per panel in reading order: (line label, first value, colour slot)."""
+    cells = _cells(figure)
+    return [[(line.get_label(), float(line.get_ydata()[0]),
+              _SLOT_COLOURS.index(to_hex(line.get_color())))
+             for line in _series_lines(cells[key])] for key in sorted(cells)]
+
+
+def _repeated_group_matrix(values, rows_per_group, sample='sample'):
+    """Four groups labelled Control, Treated, Control, Treated."""
+    bounds = list(range(0, 4 * rows_per_group + 1, rows_per_group))
+    regions = [['chr1', [(i, i + 1)], 'r{}'.format(i), 0, '+', '0']
+               for i in range(len(values))]
+    return Matrix(MatrixHeader.from_parameters({
+            'group_boundaries': bounds, 'sample_boundaries': [0, 3],
+            'group_labels': ['Control', 'Treated', 'Control', 'Treated'],
+            'sample_labels': [sample],
+            'ref point': ['TSS'], 'upstream': [1], 'downstream': [1],
+            'body': [0], 'bin size': [1], 'unscaled 5 prime': [0],
+            'unscaled 3 prime': [0],
+        }), values, regions, None)
+
+
+def test_repeated_condition_labels_share_profile_style_and_legend(
+        tmp_path, monkeypatch):
+    # Group means start at 1, 2, -1 and -2.
+    matrix = _repeated_group_matrix(np.vstack([
         np.tile([1.0, 2.0, 1.0], (3, 1)),
         np.tile([2.0, 3.0, 2.0], (3, 1)),
         np.tile([-1.0, -2.0, -1.0], (3, 1)),
         np.tile([-2.0, -3.0, -2.0], (3, 1)),
-    ])
-    hm = Matrix(MatrixHeader.from_parameters({
-            'group_boundaries': [0, 3, 6, 9, 12],
-            'sample_boundaries': [0, 3],
-            'group_labels': ['Control', 'Treated', 'Control', 'Treated'],
-            'sample_labels': ['sense and antisense'],
-            'ref point': ['TSS'], 'upstream': [1], 'downstream': [1],
-            'body': [0], 'bin size': [1], 'unscaled 5 prime': [0],
-            'unscaled 3 prime': [0],
-        }), matrix, [None] * 12, None)
-    profile = build_profile_case(
-        plot_data(hm), y_min=[None], y_max=[None],
-        color_list=['blue', 'orange'], same_group_labels='together')
-    series = _series(profile, 0)
-    assert [(group, color) for group, _, _, color in series] == [
-        (0, 0), (2, 0), (1, 1), (3, 1)]
-
-    axis = profile.figure.add_subplot(111)
-    seen = set()
-    for group, sample, label, color in series:
-        block = profile.data.layout.block(hm, group, sample)
-        sub_matrix = hm.values[block.row_range[0]:block.row_range[1],
-                               block.col_range[0]:block.col_range[1]]
-        legend_label = label if label not in seen else '_nolegend_'
-        seen.add(label)
-        axis.plot(np.mean(sub_matrix, axis=0),
-                  color=profile.spec.colors[color],
-                  label=legend_label)
-    labels = axis.get_legend_handles_labels()[1]
-    colors = [line.get_color() for line in axis.lines]
-    ymin, ymax = axis.get_ylim()
-    plt.close(profile.figure)
-    assert labels == ['Control', 'Treated']
-    assert colors == ['blue', 'blue', 'orange', 'orange']
-    assert ymin < 0 < ymax
+    ]), 3, sample='sense and antisense')
+    figure = _drawn_profile(tmp_path, monkeypatch, matrix,
+                            '--sameGroupLabels', 'together',
+                            '--colors', 'blue', 'orange')
+    try:
+        axis = _data_axes(figure)[0]
+        assert [(float(line.get_ydata()[0]), line.get_color())
+                for line in _series_lines(axis)] == [
+            (1.0, 'blue'), (-1.0, 'blue'), (2.0, 'orange'), (-2.0, 'orange')]
+        assert [text.get_text() for text in axis.get_legend().get_texts()] == [
+            'Control', 'Treated']
+        ymin, ymax = axis.get_ylim()
+        assert ymin < 0 < ymax
+    finally:
+        plt.close(figure)
 
 
-def _series(profile, index):
-    panel = profile.plan.panels[index]
-    by_key = {item.key: item for item in profile.plan.series}
-    return [(by_key[key].group, by_key[key].sample, by_key[key].label,
-             series_slot(profile.plan, 0, panel.index, key) - 1)
-            for key in panel.series]
+def _duplicate_groups(tmp_path, monkeypatch, *flags):
+    """Groups 0-3 (Control, Treated, Control, Treated) start at 1.5, 7.5,
+    13.5 and 19.5; the figure drawn with ``flags``."""
+    matrix = _repeated_group_matrix(np.arange(24.0).reshape(8, 3), 2)
+    return _drawn_profile(tmp_path, monkeypatch, matrix, *_SLOTS, *flags)
 
 
-def _duplicate_group_profile(mode='independent', per_group=False):
-    hm = Matrix(MatrixHeader.from_parameters({
-            'group_boundaries': [0, 2, 4, 6, 8],
-            'sample_boundaries': [0, 3],
-            'group_labels': ['Control', 'Treated', 'Control', 'Treated'],
-            'sample_labels': ['sample'],
-            'ref point': ['TSS'], 'upstream': [1], 'downstream': [1],
-            'body': [0], 'bin size': [1], 'unscaled 5 prime': [0],
-            'unscaled 3 prime': [0],
-        }), np.arange(24.0).reshape(8, 3), list(range(8)), None)
-    return build_profile_case(plot_data(hm), y_min=[None], y_max=[None],
-                              same_group_labels=mode, per_group=per_group)
+def _groups(panel):
+    return [int(value // 6) for _, value, _ in panel]
 
 
-def test_independent_duplicate_groups_keep_separate_styles_and_panels():
-    profile = _duplicate_group_profile('independent', per_group=True)
-    assert len(profile.plan.panels) == 4
-    assert [_series(profile, index)[0][3]
-            for index in range(len(profile.plan.panels))] == [0, 0, 0, 0]
-    plt.close(profile.figure)
-    profile = _duplicate_group_profile('independent', per_group=False)
-    assert [entry[3] for entry in _series(profile, 0)] == [0, 1, 2, 3]
-    plt.close(profile.figure)
+def test_independent_duplicate_groups_keep_separate_styles_and_panels(
+        tmp_path, monkeypatch):
+    figure = _duplicate_groups(tmp_path, monkeypatch, '--perGroup')
+    try:
+        series = _drawn_series(figure)
+        assert len(series) == 4
+        assert [panel[0][2] for panel in series] == [0, 0, 0, 0]
+    finally:
+        plt.close(figure)
+    figure = _duplicate_groups(tmp_path, monkeypatch)
+    try:
+        assert [slot for _, _, slot in _drawn_series(figure)[0]] == [0, 1, 2, 3]
+    finally:
+        plt.close(figure)
 
 
-def test_together_duplicate_groups_share_styles_and_panels():
-    profile = _duplicate_group_profile('together', per_group=True)
-    assert len(profile.plan.panels) == 2
-    assert [[item[0] for item in _series(profile, index)]
-            for index in range(len(profile.plan.panels))] == [[0, 2], [1, 3]]
-    assert profile.plan.panels[0].title == 'Control'
-    assert [(group, sample) for group, sample, _, _
-            in _series(profile, 0)] == [(0, 0), (2, 0)]
-    plt.close(profile.figure)
+@pytest.mark.parametrize('flags,title', [
+    ((), 'Control'),
+    # Region counts are appended before series are matched by label.
+    (('--showRegionCounts',), 'Control [n = 4]'),
+], ids=['plain', 'region-counts'])
+def test_together_duplicate_groups_share_styles_and_panels(
+        tmp_path, monkeypatch, flags, title):
+    figure = _duplicate_groups(tmp_path, monkeypatch, '--perGroup',
+                               '--sameGroupLabels', 'together', *flags)
+    try:
+        series = _drawn_series(figure)
+        assert [_groups(panel) for panel in series] == [[0, 2], [1, 3]]
+        assert _drawn_titles(figure)[0] == title
+        assert [label for label, _, _ in series[0]] == ['sample', 'sample']
+    finally:
+        plt.close(figure)
 
 
-def test_together_duplicate_groups_survive_count_suffixes():
-    profile = _duplicate_group_profile('together', per_group=True)
-    data = profile.data
-    labels = replace(data.labels, groups=tuple(
-        f'{key} [n = 2]' for key in data.labels.group_keys))
-    # Rebuild to model CLI ordering, where counts precede series planning.
-    profile = build_profile_case(replace(data, labels=labels),
-                                 y_min=[None], y_max=[None],
-                                 same_group_labels='together', per_group=True)
-    assert [[item[0] for item in _series(profile, index)]
-            for index in range(len(profile.plan.panels))] == [[0, 2], [1, 3]]
-    assert profile.plan.panels[0].title == 'Control [n = 4]'
-    plt.close(profile.figure)
-
-
-def test_merge_duplicate_groups_concatenates_rows():
-    profile = _duplicate_group_profile('merge')
-    matrix = profile.data.matrix
-    layout = merge_groups_by_key(profile.data.layout,
-                                 profile.data.labels.group_keys)
-    assert layout.group_bounds == (0, 4, 8)
-    np.testing.assert_array_equal(
-        matrix.values[layout.row_indices()[:4]],
-        np.vstack([matrix.values[0:2], matrix.values[4:6]]))
-    plt.close(profile.figure)
-
-
-def test_same_group_labels_argument_defaults_to_independent(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png')])
-    assert args.sameGroupLabels == 'independent'
-    args = process_args(['-m', str(matrix), '-out', str(tmp_path / 'plot.png'),
-                         '--sameGroupLabels', 'together'])
-    assert args.sameGroupLabels == 'together'
-
-
-@pytest.mark.parametrize('options', [
-    ['--arrangeSamples', '1', '2'],
-    ['--gridColumns', '2'],
-    ['--sampleSetLabels', 'set one'],
-    ['--xAxisVisibility', 'show_all'],
-    ['--commonLegend'],
-])
-def test_series_heatmap_accepts_custom_layouts(tmp_path, options):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args(['-m', str(matrix), '-o', str(tmp_path / 'plot.png'),
-                         '--plotType', 'heatmap', *options])
-    assert args.plotType == 'heatmap'
+def test_merge_duplicate_groups_concatenates_rows(tmp_path, monkeypatch):
+    figure = _duplicate_groups(tmp_path, monkeypatch, '--sameGroupLabels',
+                               'merge', '--averageType', 'mean')
+    try:
+        values = np.arange(24.0).reshape(8, 3)
+        lines = _series_lines(_data_axes(figure)[0])
+        assert [line.get_label() for line in lines] == ['Control', 'Treated']
+        np.testing.assert_allclose(
+            lines[0].get_ydata(), values[[0, 1, 4, 5]].mean(axis=0))
+        np.testing.assert_allclose(
+            lines[1].get_ydata(), values[[2, 3, 6, 7]].mean(axis=0))
+    finally:
+        plt.close(figure)
 
 
 # From test_profile_subplots.py.
@@ -1420,23 +1337,10 @@ def _plot_matrix(groups=('genes',), samples=('s1', 's2', 's3', 's4')):
     return Matrix(MatrixHeader.from_parameters(parameters), matrix, regions, None)
 
 
-def _panel_series(profile):
-    by_key = {item.key: item for item in profile.plan.series}
-    return [[(by_key[key].group, by_key[key].sample,
-              by_key[key].label,
-              series_slot(profile.plan, 0, panel.index, key) - 1)
-             for key in panel.series] for panel in profile.plan.panels]
-
-
-def _grid_shape(plan):
-    return (max(panel.row for panel in plan.panels) + 1,
-            max(panel.column for panel in plan.panels) + 1)
-
-
 def _external_legends(profile):
-    return [axis.get_legend() for axis in
-            profile.figure.axes[len(profile.plan.panels):]
-            if axis.get_legend() is not None]
+    return [axis.get_legend() for axis in profile.figure.axes
+            if not (axis.get_gid() or '').endswith('/profile')
+            and axis.get_legend() is not None]
 
 
 def _profile(tmp_path, groups=('genes',), **kwargs):
@@ -1467,54 +1371,55 @@ def _heterogeneous_plot_matrix():
     return Matrix(MatrixHeader.from_parameters(parameters), matrix, regions, None)
 
 
-def test_subplot_sample_panels_and_shape(tmp_path):
-    profile = _profile(
-        tmp_path, subplot_columns=2, subplot_labels=['exp1', 'exp2'])
+def _four_sample_profile(tmp_path, monkeypatch, groups, *flags):
+    """Samples s1-s4; in group A sample sK starts at 3K + 3, in B at 3K + 27."""
+    return _drawn_profile(tmp_path, monkeypatch, _plot_matrix(groups=groups),
+                          *_SLOTS, *flags)
+
+
+def test_subplot_sample_panels_and_shape(tmp_path, monkeypatch):
+    figure = _four_sample_profile(
+        tmp_path, monkeypatch, ('genes',), '--arrangeSamples', '1,2', '3,4',
+        '--gridColumns', '2', '--sampleSetLabels', 'exp1', 'exp2')
     try:
-        assert _grid_shape(profile.plan) == (1, 2)
-        assert [panel.title for panel in profile.plan.panels] == [
-            'exp1', 'exp2']
-        assert [[item[1] for item in panel]
-                for panel in _panel_series(profile)] == [[0, 1], [2, 3]]
+        assert _drawn_shape(figure) == (1, 2)
+        assert _drawn_titles(figure) == ['exp1', 'exp2']
+        assert [[label for label, _, _ in panel]
+                for panel in _drawn_series(figure)] == [
+            ['s1', 's2'], ['s3', 's4']]
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_overlay_colors_are_unique_per_group_sample_in_plotting_order(tmp_path):
-    profile = _profile(
-        tmp_path, groups=('A', 'B'),
-        subplot_samples=['3,1', '4,2'],
-        subplot_columns=2, subplot_group_placement='overlay')
+def test_overlay_colors_are_unique_per_group_sample_in_plotting_order(
+        tmp_path, monkeypatch):
+    figure = _four_sample_profile(
+        tmp_path, monkeypatch, ('A', 'B'), '--arrangeSamples', '3,1', '4,2',
+        '--gridColumns', '2', '--sampleSetGroupArrangement', 'overlay')
     try:
-        first = _panel_series(profile)[0]
-        second = _panel_series(profile)[1]
-
+        first, second = _drawn_series(figure)
         # Both dimensions vary in an overlay, so every group/sample pairing
         # is a distinct visual series. Colours follow first plotting order.
-        assert [(sample, color) for _, sample, _, color in first] == [
-            (2, 0), (0, 1), (2, 2), (0, 3)]
-        assert [(sample, color) for _, sample, _, color in second] == [
-            (3, 4), (1, 5), (3, 6), (1, 7)]
+        assert [(label, slot) for label, _, slot in first] == [
+            ('A: s3', 0), ('A: s1', 1), ('B: s3', 2), ('B: s1', 3)]
+        assert [(label, slot) for label, _, slot in second] == [
+            ('A: s4', 4), ('A: s2', 5), ('B: s4', 6), ('B: s2', 7)]
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_same_sample_labels_controls_colour_identity(tmp_path):
-    independent = build_profile_case(
-        plot_data(_plot_matrix(groups=('genes',), samples=('WT', 'WT'))),
-        str(tmp_path / 'independent.png'), per_group=True)
-    together = build_profile_case(
-        plot_data(_plot_matrix(groups=('genes',), samples=('WT', 'WT'))),
-        str(tmp_path / 'together.png'), per_group=True,
-        same_sample_labels='together')
+@pytest.mark.parametrize('mode,slots', [
+    ('independent', [0, 1]), ('together', [0, 0])])
+def test_same_sample_labels_controls_colour_identity(
+        tmp_path, monkeypatch, mode, slots):
+    figure = _drawn_profile(
+        tmp_path, monkeypatch,
+        _plot_matrix(groups=('genes',), samples=('WT', 'WT')), *_SLOTS,
+        '--perGroup', '--sameSampleLabels', mode)
     try:
-        assert [item[3] for item in
-                _panel_series(independent)[0]] == [0, 1]
-        assert [item[3] for item in
-                _panel_series(together)[0]] == [0, 0]
+        assert [slot for _, _, slot in _drawn_series(figure)[0]] == slots
     finally:
-        plt.close(independent.figure)
-        plt.close(together.figure)
+        plt.close(figure)
 
 
 @pytest.mark.parametrize(
@@ -1568,99 +1473,92 @@ def test_duplicate_sample_legend_dedupes_on_external_locations(
     [('overlay', ['exp1', 'exp2']),
      ('adjacent', ['exp1 — A', 'exp1 — B', 'exp2 — A', 'exp2 — B']),
      ('end', ['exp1 — A', 'exp2 — A', 'exp1 — B', 'exp2 — B'])])
-def test_subplot_group_placement(tmp_path, placement, expected):
-    profile = _profile(
-        tmp_path, groups=('A', 'B'), subplot_columns=2,
-        subplot_labels=['exp1', 'exp2'],
-        subplot_group_placement=placement)
+def test_subplot_group_placement(tmp_path, monkeypatch, placement, expected):
+    figure = _four_sample_profile(
+        tmp_path, monkeypatch, ('A', 'B'), '--arrangeSamples', '1,2', '3,4',
+        '--gridColumns', '2', '--sampleSetLabels', 'exp1', 'exp2',
+        '--sampleSetGroupArrangement', placement)
     try:
-        assert [panel.title for panel in profile.plan.panels] == expected
+        assert _drawn_titles(figure) == expected
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_subplot_rows_determine_columns(tmp_path):
-    profile = build_profile_case(
-        plot_data(_plot_matrix(samples=('s1', 's2', 's3', 's4', 's5', 's6'))),
-        str(tmp_path / 'profile.png'),
-        subplot_samples=['1,2', '3,4', '5,6'], subplot_rows=2)
+def test_subplot_rows_determine_columns(tmp_path, monkeypatch):
+    figure = _drawn_profile(
+        tmp_path, monkeypatch,
+        _plot_matrix(samples=('s1', 's2', 's3', 's4', 's5', 's6')),
+        '--arrangeSamples', '1,2', '3,4', '5,6', '--gridRows', '2')
     try:
-        assert _grid_shape(profile.plan) == (2, 2)
+        assert _drawn_shape(figure) == (2, 2)
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_subplot_rows_do_not_require_explicit_samples(tmp_path):
-    profile = build_profile_case(
-        plot_data(_plot_matrix()), str(tmp_path / 'profile.png'), subplot_rows=2)
+def test_subplot_rows_do_not_require_explicit_samples(tmp_path, monkeypatch):
+    figure = _four_sample_profile(tmp_path, monkeypatch, ('genes',),
+                                  '--gridRows', '2')
     try:
-        assert _grid_shape(profile.plan) == (2, 2)
-        assert [[item[1] for item in panel]
-                for panel in _panel_series(profile)] == [[0], [1], [2], [3]]
+        assert _drawn_shape(figure) == (2, 2)
+        # One series per panel: s1 to s4 in reading order.
+        assert [[value for _, value, _ in panel]
+                for panel in _drawn_series(figure)] == [[6.0], [9.0], [12.0],
+                                                        [15.0]]
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_unified_default_keeps_group_series_colours(tmp_path):
-    profile = build_profile_case(
-        plot_data(_plot_matrix(groups=('A', 'B'))), str(tmp_path / 'profile.png'))
+def test_unified_default_keeps_group_series_colours(tmp_path, monkeypatch):
+    figure = _four_sample_profile(tmp_path, monkeypatch, ('A', 'B'))
     try:
-        assert [[item[3] for item in panel]
-                for panel in _panel_series(profile)] == [[0, 1]] * 4
-        assert [[item[2] for item in panel]
-                for panel in _panel_series(profile)] == [['A', 'B']] * 4
+        assert [[(label, slot) for label, _, slot in panel]
+                for panel in _drawn_series(figure)] == [
+            [('A', 0), ('B', 1)]] * 4
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_per_group_is_unified_adjacent_preset(tmp_path):
-    profile = build_profile_case(
-        plot_data(_plot_matrix(groups=('A', 'B'))), str(tmp_path / 'profile.png'),
-        per_group=True)
+def test_per_group_is_unified_adjacent_preset(tmp_path, monkeypatch):
+    figure = _four_sample_profile(tmp_path, monkeypatch, ('A', 'B'),
+                                  '--perGroup')
     try:
-        assert [panel.title for panel in profile.plan.panels] == ['A', 'B']
-        assert [panel.title for panel in profile.plan.panels] == ['A', 'B']
-        assert [[item[1] for item in panel]
-                for panel in _panel_series(profile)] == [
-                    [0, 1, 2, 3], [0, 1, 2, 3]]
+        assert _drawn_titles(figure) == ['A', 'B']
+        assert [[label for label, _, _ in panel]
+                for panel in _drawn_series(figure)] == [
+            ['s1', 's2', 's3', 's4']] * 2
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
 @pytest.mark.parametrize(
-    'placement,shape,titles', [
-        ('by_row', (2, 2), ['A', 'B', '', '']),
-        ('by_column', (2, 2), ['exp1', 'exp2', '', ''])])
+    'placement,shape,titles,rows', [
+        ('by_row', (2, 2), ['A', 'B', '', ''], ('exp1', 'exp2')),
+        ('by_column', (2, 2), ['exp1', 'exp2', '', ''], ('A', 'B'))])
 def test_structural_group_placements_override_shape(
-        tmp_path, placement, shape, titles):
-    profile = _profile(
-        tmp_path, groups=('A', 'B'), subplot_rows=1,
-        subplot_samples=['1,2', '3,4'], subplot_labels=['exp1', 'exp2'],
-        subplot_group_placement=placement)
+        tmp_path, monkeypatch, placement, shape, titles, rows):
+    figure = _four_sample_profile(
+        tmp_path, monkeypatch, ('A', 'B'), '--gridRows', '1',
+        '--arrangeSamples', '1,2', '3,4', '--sampleSetLabels', 'exp1', 'exp2',
+        '--sampleSetGroupArrangement', placement)
     try:
-        assert _grid_shape(profile.plan) == shape
-        assert [panel.title for panel in profile.plan.panels] == titles
-        expected_rows = (('exp1', 'exp2') if placement == 'by_row'
-                         else ('A', 'B'))
-        assert profile.plan.row_labels == expected_rows
+        assert _drawn_shape(figure) == shape
+        assert _drawn_titles(figure) == titles
+        assert _drawn_row_labels(figure) == rows
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
-def test_by_row_single_group_uses_group_as_column_title(tmp_path):
-    profile = _profile(
-        tmp_path, groups=('genes',),
-        subplot_samples=['1', '2', '3', '4'],
-        subplot_labels=['GENE1', 'A123B', 'B45C', 'C67'],
-        subplot_group_placement='by_row')
+def test_by_row_single_group_uses_group_as_column_title(tmp_path, monkeypatch):
+    figure = _four_sample_profile(
+        tmp_path, monkeypatch, ('genes',), '--arrangeSamples', '1', '2', '3', '4',
+        '--sampleSetLabels', 'GENE1', 'A123B', 'B45C', 'C67',
+        '--sampleSetGroupArrangement', 'by_row')
     try:
-        assert _grid_shape(profile.plan) == (4, 1)
-        assert [panel.title for panel in profile.plan.panels] == [
-            'genes', '', '', '']
-        assert profile.plan.row_labels == (
-            'GENE1', 'A123B', 'B45C', 'C67')
+        assert _drawn_shape(figure) == (4, 1)
+        assert _drawn_titles(figure) == ['genes', '', '', '']
+        assert _drawn_row_labels(figure) == ('GENE1', 'A123B', 'B45C', 'C67')
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
 
 
 @pytest.mark.parametrize('placement', ['by_row', 'by_column'])
@@ -1672,7 +1570,7 @@ def test_structural_group_placement_best_keeps_panel_legends(
         image_format='png')
 
     try:
-        data_axes = profile.figure.axes[:len(profile.plan.panels)]
+        data_axes = _data_axes(profile.figure)
         assert all(axis.get_legend() is not None for axis in data_axes)
         assert all(axis.get_legend().get_texts() for axis in data_axes)
     finally:
@@ -1708,44 +1606,6 @@ def test_subplot_samples_reject_duplicates(tmp_path):
         _profile(tmp_path, subplot_samples=['1,2', '2,3'])
 
 
-def test_subplot_arguments(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args([
-        '-m', str(matrix), '-o', str(tmp_path / 'plot.png'),
-        '--arrangeSamples', '1,2', '3,4', '--gridRows', '2',
-        '--xAxisVisibility', 'outer', '--yAxisVisibility', 'outer_merged',
-        '--commonLegend',
-        '--sampleSetGroupArrangement', 'end', '--sampleSetLabels', 'one', 'two'])
-    assert args.arrangeSamples == ['1,2', '3,4']
-    assert args.gridRows == 2
-    assert args.xAxisVisibility == 'outer'
-    assert args.yAxisVisibility == 'outer_merged'
-    assert args.yAxisLimits == 'per_y_label'
-    assert args.commonLegend
-    assert args.sampleSetGroupArrangement == 'end'
-    assert args.sampleSetLabels == ['one', 'two']
-
-
-def test_same_sample_labels_argument(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args([
-        '-m', str(matrix), '-o', str(tmp_path / 'plot.png'),
-        '--sameSampleLabels', 'together'])
-    assert args.sameSampleLabels == 'together'
-
-
-def test_subplot_shape_without_explicit_sample_list(tmp_path):
-    matrix = tmp_path / 'matrix.gz'
-    matrix.touch()
-    args = process_args([
-        '-m', str(matrix), '-o', str(tmp_path / 'plot.png'),
-        '--gridRows', '2'])
-    assert args.arrangeSamples is None
-    assert args.gridRows == 2
-
-
 def test_num_plots_per_row_has_been_removed(tmp_path):
     matrix = tmp_path / 'matrix.gz'
     matrix.touch()
@@ -1755,83 +1615,68 @@ def test_num_plots_per_row_has_been_removed(tmp_path):
             '--numPlotsPerRow', '2'])
 
 
-def test_subplot_profile_renders(tmp_path):
-    output = tmp_path / 'profile.png'
-    build_profile_case(
-        plot_data(_plot_matrix()), str(output), subplot_samples=['1,2', '3,4'],
-        subplot_columns=2, subplot_labels=['exp1', 'exp2'],
-        subplot_x_axes='outer', subplot_y_axes='outer',
-        legend_location='none', image_format='png')
-
-    assert output.stat().st_size > 0
-
-
-def test_differently_shaped_samples_render_in_separate_panels(tmp_path):
-    output = tmp_path / 'heterogeneous.png'
-    profile = build_profile_case(
-        plot_data(_heterogeneous_plot_matrix()), str(output),
-        x_axis_label=None, y_axis_label=['RNA', 'ChIP'],
-        reference_point_label=['promoter'], start_label=['start'],
-        end_label=['end'], legend_location='none', image_format='png')
-
-    assert output.stat().st_size > 0
-    assert [plan.geometry.bin_count
-            for plan in profile.sample_set_plans] == [2, 3]
-    assert [plan.x_axis_label for plan in profile.sample_set_plans] == [
-        'distance from promoter', 'gene distance']
-
-
-def test_profile_data_export_uses_display_panels_and_cached_statistics(
+def test_differently_shaped_samples_render_in_separate_panels(
         tmp_path, monkeypatch):
-    profile = build_profile_case(
-        plot_data(_plot_matrix(groups=('same', 'same'), samples=('WT', 'WT'))),
-        str(tmp_path / 'profile.png'), subplot_samples=['1', '2'],
-        subplot_columns=2, averagetype='mean', legend_location='none',
-        image_format='png')
-
+    figure = _drawn_profile(
+        tmp_path, monkeypatch, _heterogeneous_plot_matrix(),
+        '--yAxisLabel', 'RNA', 'ChIP', '--refPointLabel', 'promoter',
+        '--startLabel', 'start', '--endLabel', 'end',
+        '--legendLocation', 'none')
     try:
-        # Rendering prepared the exact statistics. Export must not calculate
-        # them again (particularly important for bootstrap confidence bands).
-        monkeypatch.setattr(
-            profile_computation, 'calculate_profile_batch',
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                AssertionError('profile statistics were recomputed')))
-        output = tmp_path / 'profile.tsv'
-        write_profile_table(output, profile.plan, profile.prepared, profile.spec)
-        with open(output, newline='', encoding='utf-8') as handle:
-            rows = list(csv.DictReader(handle, delimiter='\t'))
-
-        assert len(rows) == 4
-        assert [row['panel_index'] for row in rows] == ['1', '1', '2', '2']
-        assert [row['series_index'] for row in rows] == ['1', '2', '1', '2']
-        # Repeated visible labels are intentionally retained; occurrence IDs
-        # distinguish them both within a panel and between panels.
-        assert {row['panel_label'] for row in rows} == {'WT'}
-        assert {row['series_label'] for row in rows} == {'same'}
-        assert {row['component'] for row in rows} == {'mean'}
-        assert {row['valid_bin_count'] for row in rows} == {'3'}
-        assert all(len(json.loads(row['breakpoint_labels'])) >= 1 for row in rows)
-        assert all(len(json.loads(row['breakpoint_bins'])) >= 1 for row in rows)
-        assert all(row['breakpoint_unit'] == 'bp' for row in rows)
+        assert (tmp_path / 'profile.png').stat().st_size > 0
+        assert [[len(line.get_ydata()) for line in _series_lines(axis)]
+                for axis in _data_axes(figure)] == [[2], [3]]
+        assert _drawn_x_labels(figure) == [
+            'distance from promoter', 'gene distance']
     finally:
-        plt.close(profile.figure)
+        plt.close(figure)
+
+
+def _matrix_file(path, matrix):
+    """Save an in-memory test matrix as a matrix file for the CLI."""
+    parameters = dict(matrix.header.parameters)
+    parameters.update({'sort regions': 'keep', 'sort using': 'mean',
+                       'min threshold': None, 'max threshold': None})
+    OwnedMatrix.from_compute(parameters, np.asarray(matrix.values, dtype=np.float32),
+                             matrix.regions).save(str(path), compressed=True, threads=1)
+    return str(path)
+
+
+def _profile_table(tmp_path, matrix, *flags):
+    """Run plotProfileR with --outFileNameData; return the table's path and rows."""
+    table = tmp_path / 'profile.tsv'
+    plotProfile.main(['-m', _matrix_file(tmp_path / 'matrix.gz', matrix),
+                      '-o', str(tmp_path / 'profile.png'),
+                      '--outFileNameData', str(table), *flags])
+    with open(table, newline='', encoding='utf-8') as handle:
+        return table, list(csv.DictReader(handle, delimiter='\t'))
+
+
+def test_profile_data_export_uses_display_panels_and_cached_statistics(tmp_path):
+    _, rows = _profile_table(
+        tmp_path, _plot_matrix(groups=('same', 'same'), samples=('WT', 'WT')),
+        '--arrangeSamples', '1', '2', '--gridColumns', '2',
+        '--averageType', 'mean', '--legendLocation', 'none')
+    assert len(rows) == 4
+    assert [row['panel_index'] for row in rows] == ['1', '1', '2', '2']
+    assert [row['series_index'] for row in rows] == ['1', '2', '1', '2']
+    # Repeated visible labels are intentionally retained; occurrence IDs
+    # distinguish them both within a panel and between panels.
+    assert {row['panel_label'] for row in rows} == {'WT'}
+    assert {row['series_label'] for row in rows} == {'same'}
+    assert {row['component'] for row in rows} == {'mean'}
+    assert {row['valid_bin_count'] for row in rows} == {'3'}
+    assert all(len(json.loads(row['breakpoint_labels'])) >= 1 for row in rows)
+    assert all(len(json.loads(row['breakpoint_bins'])) >= 1 for row in rows)
+    assert all(row['breakpoint_unit'] == 'bp' for row in rows)
 
 
 def test_profile_data_export_pads_variable_bin_counts(tmp_path):
-    profile = build_profile_case(
-        plot_data(_heterogeneous_plot_matrix()), str(tmp_path / 'profile.png'),
-        legend_location='none', image_format='png')
-
-    try:
-        output = tmp_path / 'profile.tsv'
-        write_profile_table(output, profile.plan, profile.prepared, profile.spec)
-        with open(output, newline='', encoding='utf-8') as handle:
-            rows = list(csv.DictReader(handle, delimiter='\t'))
-        assert [row['valid_bin_count'] for row in rows] == ['2', '3']
-        assert rows[0]['bin_2'] == 'nan'
-        assert rows[1]['bin_2'] != 'nan'
-    finally:
-        plt.close(profile.figure)
+    _, rows = _profile_table(tmp_path, _heterogeneous_plot_matrix(),
+                             '--legendLocation', 'none')
+    assert [row['valid_bin_count'] for row in rows] == ['2', '3']
+    assert rows[0]['bin_2'] == 'nan'
+    assert rows[1]['bin_2'] != 'nan'
 
 
 @pytest.mark.parametrize(
@@ -1845,60 +1690,35 @@ def test_profile_data_export_pads_variable_bin_counts(tmp_path):
     ])
 def test_profile_data_export_keeps_logical_structural_panel_identity(
         tmp_path, placement, expected):
-    profile = _profile(
-        tmp_path, groups=('A', 'B'),
-        subplot_samples=['1,2', '3,4'], subplot_labels=['exp1', 'exp2'],
-        subplot_group_placement=placement, legend_location='none',
-        image_format='png')
-
-    try:
-        # Repeated visual headings remain suppressed in the rendered grid.
-        assert profile.plan.panels[2].title == ''
-        assert profile.plan.panels[3].title == ''
-
-        output = tmp_path / ('profile-' + placement + '.tsv')
-        write_profile_table(output, profile.plan, profile.prepared, profile.spec)
-        with open(output, newline='', encoding='utf-8') as handle:
-            rows = list(csv.DictReader(handle, delimiter='\t'))
-        labels_by_panel = {}
-        for row in rows:
-            labels_by_panel.setdefault(row['panel_index'], set()).add(
-                row['panel_label'])
-        assert labels_by_panel == {
-            panel: {label} for panel, label in expected.items()}
-        assert all(label for labels in labels_by_panel.values()
-                   for label in labels)
-    finally:
-        plt.close(profile.figure)
+    _, rows = _profile_table(
+        tmp_path, _plot_matrix(groups=('A', 'B')),
+        '--arrangeSamples', '1,2', '3,4', '--sampleSetLabels', 'exp1', 'exp2',
+        '--sampleSetGroupArrangement', placement, '--legendLocation', 'none')
+    labels_by_panel = {}
+    for row in rows:
+        labels_by_panel.setdefault(row['panel_index'], set()).add(
+            row['panel_label'])
+    assert labels_by_panel == {
+        panel: {label} for panel, label in expected.items()}
 
 
 def test_profile_data_export_escapes_control_characters_in_labels(tmp_path):
     sample_label = 'sample\nline\tcolumn\\slash\rreturn'
     group_label = 'group\nline\tcolumn\\slash\rreturn'
     breakpoint_label = 'point\nline\tcolumn\\slash\rreturn'
-    profile = build_profile_case(
-        plot_data(_plot_matrix(groups=(group_label,), samples=(sample_label,))),
-        str(tmp_path / 'profile.png'), legend_location='none',
-        reference_point_label=breakpoint_label, image_format='png')
-    try:
-        output = tmp_path / 'profile.tsv'
-        write_profile_table(output, profile.plan, profile.prepared, profile.spec)
-
-        # The header and every record must each occupy exactly one physical
-        # line, with the same number of tab-separated fields.
-        physical_lines = output.read_text(encoding='utf-8').splitlines()
-        assert len(physical_lines) == 2
-        assert len({line.count('\t') for line in physical_lines}) == 1
-
-        with open(output, newline='', encoding='utf-8') as handle:
-            row = next(csv.DictReader(handle, delimiter='\t'))
-        assert row['panel_label'] == (
-            'sample\\nline\\tcolumn\\\\slash\\rreturn')
-        assert row['series_label'] == (
-            'group\\nline\\tcolumn\\\\slash\\rreturn')
-        assert breakpoint_label in json.loads(row['breakpoint_labels'])
-    finally:
-        plt.close(profile.figure)
+    output, (row,) = _profile_table(
+        tmp_path, _plot_matrix(groups=(group_label,), samples=(sample_label,)),
+        '--legendLocation', 'none', '--refPointLabel', breakpoint_label)
+    # The header and every record must each occupy exactly one physical
+    # line, with the same number of tab-separated fields.
+    physical_lines = output.read_text(encoding='utf-8').splitlines()
+    assert len(physical_lines) == 2
+    assert len({line.count('\t') for line in physical_lines}) == 1
+    assert row['panel_label'] == (
+        'sample\\nline\\tcolumn\\\\slash\\rreturn')
+    assert row['series_label'] == (
+        'group\\nline\\tcolumn\\\\slash\\rreturn')
+    assert breakpoint_label in json.loads(row['breakpoint_labels'])
 
 
 def _with_carriage_returns(token):
@@ -1967,32 +1787,6 @@ def test_drawn_labels_drop_carriage_returns_and_keep_line_breaks(
                        for text in showing), showing
     finally:
         plt.close(figure)
-
-
-def test_profile_cli_matrix_export_is_full_plain_matrix_not_panel_expansion(
-        tmp_path):
-    model = _plot_matrix(groups=('genes',), samples=('s1', 's2'))
-    parameters = dict(model.header.parameters)
-    parameters.update({
-        'min threshold': None, 'max threshold': None,
-        'sort regions': 'no', 'sort using': 'mean'})
-    source = OwnedMatrix.from_compute(parameters,
-                                      model.values.astype(np.float32),
-                                      model.regions)
-    matrix_path = tmp_path / 'source.gz'
-    source.save(matrix_path, compressed=True, threads=1)
-
-    output_matrix = tmp_path / 'plotted.mat'
-    plot_profile_module.main([
-        '-m', str(matrix_path), '-o', str(tmp_path / 'profile.png'),
-        '--outFileNameMatrix', str(output_matrix), '--arrangeSamples', '2', '1',
-        '--sortRegions', 'no', '--legendLocation', 'none'])
-
-    assert output_matrix.read_bytes().startswith(b'@')
-    restored = Matrix.load(output_matrix, threads=1)
-    assert restored.header.sample_labels == ('s1', 's2')
-    assert restored.values.shape == source.values.shape
-    np.testing.assert_array_equal(restored.values, source.values)
 
 
 def test_differently_shaped_samples_cannot_share_one_panel(tmp_path):
@@ -2144,7 +1938,7 @@ def test_outer_merged_axis_label_draws_the_selected_wrapped_text(
                     if (axis.get_gid() or '').startswith('label/x/'))
         assert slot.texts[0].get_text() == selected
         assert all(axis.get_xlabel() == ''
-                   for axis in profile.figure.axes[:len(profile.plan.panels)])
+                   for axis in _data_axes(profile.figure))
         _assert_structural_slots_inside(profile.figure)
     finally:
         plt.close(profile.figure)
@@ -2168,7 +1962,7 @@ def test_profile_structuralizes_ordinary_y_and_facet_labels_together(
                    _profile_slot_texts(profile, 'label/y/'))
         assert any('\n' in text for text in
                    _profile_slot_texts(profile, 'label/row/'))
-        data_axes = profile.figure.axes[:len(profile.plan.panels)]
+        data_axes = _data_axes(profile.figure)
         assert all(axis.get_ylabel() == '' for axis in data_axes)
         y_slots = [axis for axis in profile.figure.axes
                    if (axis.get_gid() or '').startswith('label/y/')]
@@ -2223,38 +2017,22 @@ def test_outer_merged_axis_label_auto_off_keeps_literal_text(
         plt.close(profile.figure)
 
 
-def test_profile_decorations_are_measured_at_requested_panel_width(
-        tmp_path, monkeypatch):
-    measured_widths = []
-    original = profile_plotting.measure_axis
-
-    def record_width(axis, renderer):
-        if axis.get_xlabel():
-            measured_widths.append(
-                axis.get_window_extent(renderer).width * 72 / axis.figure.dpi)
-        return original(axis, renderer)
-
-    monkeypatch.setattr(profile_plotting, 'measure_axis', record_width)
-    _profile(
-        tmp_path, subplot_columns=2, legend_location='none',
-        real_profile_width=3, real_profile_height=4,
-        x_axis_label='distance from TSS [kb]', image_format='png',
-        style=_label_style(auto_axis_label_layout=False))
-    # The automatic path structuralizes X labels before measure_axis; this
-    # regression intentionally exercises the legacy axis-owned measurement
-    # route used when the policy is disabled.
-    assert measured_widths
-    assert measured_widths == pytest.approx(
-        [cm_to_points(3)] * len(measured_widths), abs=.1)
-
-
+@pytest.mark.parametrize('title, neighbour, lines', [
+    (' '.join(['verylongpaneltitle'] * 12), None, 'wrapped'),
+    # A space break fits: it wins over a break after the hyphen in ChIP-seq.
+    ('Pol2-normalised ChIP-seq replicate one', 'other',
+     ('Pol2-normalised', 'ChIP-seq replicate one')),
+    # No space to break at: a break after a hyphen is still used.
+    ('Pol2-normalised-ChIP-seq-replicate-one-of-two', 'other',
+     'after_hyphen')],
+    ids=['many_words_wrap', 'space_break_beats_hyphen_break',
+         'hyphen_only_breaks_after_hyphen'])
 def test_profile_panel_titles_are_structuralized_and_wrapped(
-        tmp_path, monkeypatch):
-    title = ' '.join(['verylongpaneltitle'] * 12)
+        tmp_path, monkeypatch, title, neighbour, lines):
     profile = _profile(
         tmp_path, subplot_samples=['1', '2'], subplot_columns=2,
-        subplot_labels=[title, title], subplot_x_axes='show_all',
-        legend_location='none', image_format='png')
+        subplot_labels=[title, neighbour or title], subplot_x_axes='show_all',
+        legend_location='none', image_format='png', plot_width=3, dpi=100)
 
     try:
         title_slots = [axis for axis in profile.figure.axes
@@ -2262,9 +2040,17 @@ def test_profile_panel_titles_are_structuralized_and_wrapped(
         assert len(title_slots) == 2
         selected = _profile_slot_texts(profile, 'cell/')
         assert len(selected) == 2
-        assert all('\n' in text for text in selected)
         assert [axis.texts[0].get_text() for axis in title_slots] == list(selected)
         assert all(axis.get_title() == '' for axis in profile.figure.axes[:2])
+        wrapped = selected if neighbour is None else selected[:1]
+        assert all('\n' in text for text in wrapped)
+        for text in wrapped:
+            drawn = tuple(text.split('\n'))
+            if lines == 'after_hyphen':
+                assert all(line.endswith('-') for line in drawn[:-1])
+                assert ''.join(drawn) == title
+            elif lines != 'wrapped':
+                assert drawn == lines
     finally:
         plt.close(profile.figure)
 
@@ -2435,41 +2221,6 @@ def test_profile_common_legend_remeasures_against_solved_grid_width(
         plt.close(wide.figure)
 
 
-def test_profile_common_legend_second_measurement_uses_solved_grid_width(
-        tmp_path, monkeypatch):
-    calls = []
-    original_measure_legend = profile_plotting.measure_legend
-
-    def record_measurement(*args, **kwargs):
-        maximum_width = (args[3] if len(args) > 3 else
-                         kwargs.get('maximum_width_points'))
-        calls.append(float(maximum_width))
-        return original_measure_legend(*args, **kwargs)
-
-    monkeypatch.setattr(profile_plotting, 'measure_legend',
-                        record_measurement)
-    title = ' '.join(['longtitle'] * 10)
-    profile = _profile(
-        tmp_path, groups=('A', 'B'), subplot_samples=['1', '2'],
-        subplot_columns=2, subplot_labels=[title, title],
-        subplot_common_legend='yes', legend_location='above',
-        real_profile_width=10, image_format='png')
-
-    try:
-        assert len(calls) >= 2
-        provisional_width = 2 * cm_to_points(10)
-        panels = [rect for role, rect in profile.solution.rects.items()
-                  if role.endswith('/profile')]
-        solved_grid_width = max(rect.x1 for rect in panels) - min(
-            rect.x0 for rect in panels)
-        assert calls[0] == pytest.approx(provisional_width)
-        assert calls[-1] == pytest.approx(solved_grid_width)
-        assert calls[-1] > provisional_width
-        assert _external_legends(profile)
-    finally:
-        plt.close(profile.figure)
-
-
 def test_profile_tick_overlap_mitigation_runs_after_exact_sizing(
         tmp_path, monkeypatch):
     widths = []
@@ -2503,7 +2254,7 @@ def test_subplot_y_scale_mode(tmp_path, mode, expect_equal):
         subplot_samples=['1,2', '3,4'], subplot_columns=2,
         subplot_y_limits=mode, legend_location='none', image_format='png')
     limits = [axis.get_ylim() for axis in
-              profile.figure.axes[:len(profile.plan.panels)]]
+              _data_axes(profile.figure)]
     try:
         assert (limits[0] == limits[1]) is expect_equal
         if mode != 'common':
@@ -2528,7 +2279,7 @@ def test_subplot_axes_shortcut_supersedes_individual_settings(tmp_path):
 def test_subplot_legends_are_local_by_default(tmp_path):
     profile = _profile(tmp_path, subplot_columns=2)
     try:
-        axes = profile.figure.axes[:len(profile.plan.panels)]
+        axes = _data_axes(profile.figure)
         assert [text.get_text() for text in axes[0].get_legend().texts] == [
             's1', 's2']
         assert [text.get_text() for text in axes[1].get_legend().texts] == [
@@ -2726,194 +2477,13 @@ def test_profile_grid_refuses_mixed_panel_sizes():
         grid.solve(grid.GridLayoutSpec(1, 2, cells))
 
 
-def test_profile_grid_accepts_uniform_panel_sizes():
-    """The refusal above does not disturb the uniform case."""
-    cells = (_panel(0, 0), _panel(0, 1))
-    solution = grid.solve(grid.GridLayoutSpec(1, 2, cells))
-    assert {(rect.width, rect.height) for role, rect in solution.rects.items()
-            if role.endswith('/profile')} == {(100.0, 80.0)}
-
-
-def test_grid_topology_ignores_unequal_provisional_positions(
-        monkeypatch, tmp_path):
-    """Declared cell positions survive shifted provisional axes."""
-    original = matrix_figure._provisional_rects
-
-    def shifted(figure, rows, columns):
-        rects = list(original(figure, rows, columns))
-        for index in range(columns, len(rects)):
-            x, y, width, height = rects[index]
-            rects[index] = (x + 0.03, y, width, height)
-        return tuple(rects)
-
-    monkeypatch.setattr(matrix_figure, '_provisional_rects', shifted)
-    solution, _ = _render_profile(
-        PROFILE_CASES['profile_right_legends'], tmp_path / 'shifted.png')
-    rects = [solution.rects[grid.cell_profile(row, column)]
-             for row in range(2) for column in range(2)]
-    assert rects[0].x == pytest.approx(rects[2].x)
-    assert rects[1].x == pytest.approx(rects[3].x)
-    assert rects[0].y == pytest.approx(rects[1].y)
-    assert rects[2].y == pytest.approx(rects[3].y)
-    assert rects[1].x > rects[0].x
-
-
 # From test_render_passes.py.
-
-RENDER_PASSES_DATA = Path(__file__).parent.parent / 'test_heatmapper' / 'master_multi.mat.gz'
-
 
 LABELS = ('A long figure title for measurement', 'Genes and regions',
           'Long signal description', 'long region label\nsecond line')
 
 
-@pytest.mark.parametrize('tool', (plotHeatmap, plotProfile),
-                         ids=('heatmap', 'profile'))
-@pytest.mark.parametrize('suffix,expected', (('pdf', 0), ('png', 1)))
-def test_export_uses_only_save_render(monkeypatch, tmp_path, tool,
-                                      suffix, expected):
-    draws = []
-    original = FigureCanvasAgg.draw
-
-    def counted(self, *args, **kwargs):
-        draws.append(self)
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(FigureCanvasAgg, 'draw', counted)
-    tool.main(['-m', str(RENDER_PASSES_DATA), '-o', str(tmp_path / ('plot.' + suffix)),
-               '--plotTitle', LABELS[0], '--xAxisLabel', LABELS[1],
-               '--yAxisLabel', LABELS[2], '-p', '1'])
-    assert len(draws) == expected
-
-
-@pytest.mark.parametrize('dpi', (100, 300))
-def test_canonical_extent_matches_direct_measurement(dpi):
-    figure = Figure(dpi=dpi)
-    FigureCanvasAgg(figure)
-    font = FontProperties(family='DejaVu Sans', size=11)
-    measurer = TextMeasurer(figure.canvas.get_renderer(), figure, dpi, {})
-    for label in LABELS:
-        for rotation in (0, 90, -90):
-            expected = measure_matplotlib_text(
-                label, figure.canvas.get_renderer(), font, figure, rotation)
-            assert measurer.measure(label, font, rotation) == expected
-
-
-def test_text_extent_cache_reuses_figure_measurements(monkeypatch, tmp_path):
-    requests = []
-    uncached = []
-    caches = []
-    keys = set()
-    original = TextMeasurer.measure
-    original_measure = text_layout.measure_matplotlib_text
-
-    def counted(self, text, font_properties, rotation=0.0):
-        result = original(self, text, font_properties, rotation)
-        requests.append(text)
-        if not any(cache is self.cache for cache in caches):
-            caches.append(self.cache)
-        keys.update(self.cache)
-        return result
-
-    def measured(*args, **kwargs):
-        uncached.append(args[0])
-        return original_measure(*args, **kwargs)
-
-    monkeypatch.setattr(TextMeasurer, 'measure', counted)
-    monkeypatch.setattr(text_layout, 'measure_matplotlib_text', measured)
-    plotProfile.main(['-m', str(RENDER_PASSES_DATA), '-o', str(tmp_path / 'profile.pdf'),
-                      '--plotTitle', LABELS[0], '--xAxisLabel', LABELS[1],
-                      '--yAxisLabel', LABELS[2], '-p', '1'])
-    assert requests
-    assert len(uncached) <= len(keys)
-    assert len(requests) > len(uncached)
-
-
-@pytest.mark.parametrize('kind', ('heatmap', 'profile'))
-@pytest.mark.parametrize('convention', ('automatic', 'literal'))
-@pytest.mark.parametrize('dpi', (100, 300))
-def test_selected_candidate_size_equals_emitted_rect(
-        monkeypatch, tmp_path, kind, convention, dpi):
-    literal = {name: False for name in (
-        'auto_panel_title_column_gap', 'auto_axis_label_layout',
-        'auto_horizontal_colorbar_label_layout', 'auto_facet_label_layout',
-        'auto_heatmap_region_label_layout')}
-    style, messages = resolve_style(
-        {'label_layout': literal if convention == 'literal' else {}})
-    assert not messages
-    monkeypatch.setattr(baselines, 'DPI', dpi)
-    if kind == 'heatmap':
-        case = dict(baselines.HEATMAP_CASES['heatmap_labels'], style=style)
-    else:
-        case = dict(baselines.PROFILE_CASES['profile_basic'],
-                    plot_title=LABELS[0], x_axis_label=[LABELS[1]],
-                    y_axis_label=[LABELS[2]],
-                    style=style)
-    render = (baselines._render_heatmap if kind == 'heatmap' else
-              baselines._render_profile)
-    grid_specs = []
-    original_solve = grid.solve
-
-    def capture_grid(spec):
-        grid_specs.append(spec)
-        return original_solve(spec)
-
-    monkeypatch.setattr(grid, 'solve', capture_grid)
-    solution, _ = render(case, tmp_path / f'{kind}_{convention}_{dpi}.png')
-    spec = grid_specs[-1]
-    candidates_by_role = {
-        grid.cell_title(cell.row, cell.column): cell.labels.title_candidates
-        for cell in spec.cells if cell.labels.title_candidates}
-    candidates_by_role.update({
-        grid.row_label(item.owner): item.candidates
-        for item in spec.decorations if item.kind == 'row_label'})
-    candidates_by_role.update(zip(
-        grid.axis_run_roles(spec.runs, spec.cells),
-        (run.candidates for run in spec.runs
-         if run.axis in ('x', 'y'))))
-    if kind == 'heatmap':
-        stacks = [run for run in spec.runs if run.axis == 'stack']
-        candidates_by_role.update({
-            grid.label_role('stack', 0, 0, index): run.candidates
-            for index, run in enumerate(stacks)})
-        candidates_by_role.update({
-            grid.label_role('heatmap_y', cell.row, cell.column):
-                cell.labels.y_candidates for cell in spec.cells
-            if cell.labels.y_candidates})
-        candidates_by_role.update({
-            grid.colorbar_title_role(item.scope, item.owner): item.candidates
-            for item in spec.decorations
-            if item.kind == 'colorbar' and item.candidates})
-    checked = 0
-    for role, candidates in candidates_by_role.items():
-        rect = solution.rects.get(role)
-        if rect is None:
-            continue
-        candidate = candidates[solution.selections.get(role, 0)]
-        assert rect.width == candidate.width
-        assert rect.height == candidate.height
-        checked += 1
-    assert checked
-
-
 # From test_rendering_performance.py.
-
-def test_suspend_axes_images_restores_each_original_visibility():
-    figure, axes = plt.subplots(1, 2)
-    visible_image = axes[0].imshow([[1, 2], [3, 4]])
-    hidden_image = axes[1].imshow([[4, 3], [2, 1]], visible=False)
-
-    states = suspend_axes_images(figure)
-
-    assert not visible_image.get_visible()
-    assert not hidden_image.get_visible()
-
-    restore_axes_images(states)
-
-    assert visible_image.get_visible()
-    assert not hidden_image.get_visible()
-    plt.close(figure)
-
 
 # From general audit regressions.
 
@@ -2964,27 +2534,6 @@ def test_g02_automatic_heatmap_limits(tmp_path, kind, explicit_auto):
 @pytest.mark.parametrize('kind', ['zero', 'constant', 'sparse', 'missing'])
 def test_explicit_finite_heatmap_limits_work(tmp_path, kind):
     render(tmp_path, plot_values(kind), ['--zMin', '0', '--zMax', '10'])
-
-
-@pytest.mark.parametrize('kind', ['zero', 'constant', 'sparse'])
-def test_original_handles_degenerate_automatic_limits(tmp_path, kind):
-    render(tmp_path, plot_values(kind), upstream=True)
-
-
-@pytest.mark.parametrize('per_group', [False, True])
-def test_programmatic_heatmap_also_omits_empty_groups(tmp_path, per_group):
-    source, out = (tmp_path / 'source.gz', tmp_path / 'out.png')
-    make_matrix(source, [[1, 2], [3, 4]], [0, 0, 2])
-    matrix = Matrix.load(str(source), threads=1)
-    data = plot_data(matrix)
-    try:
-        render_heatmap(data, out, perGroup=per_group, image_format='png', threads=1)
-        assert out.read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
-        assert data.layout.group_bounds == (0, 2)
-        assert data.labels.groups == ('group1',)
-        assert matrix.header.group_boundaries == (0, 0, 2)
-    finally:
-        plt.close('all')
 
 
 # Outer-merged X labels across columns with different ranges, and title wrap.

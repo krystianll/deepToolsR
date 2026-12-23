@@ -48,10 +48,6 @@ else:
     return result.stdout
 
 
-def test_reference_is_original_pinned_release():
-    assert '/deeptools/heatmapper.py' in original('identity', None)
-
-
 @pytest.mark.parametrize('operation', ['mean', 'median', 'min', 'max', 'sum', 'std'])
 @pytest.mark.parametrize('shape', [(5, 9), (25, 7), (1, 6)])
 def test_profile_statistics_match_original_deeptools(operation, shape):

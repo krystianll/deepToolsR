@@ -8,6 +8,8 @@
 #include "numeric.hpp"
 #include "bigwig_reader.hpp"
 #include "handles.hpp"
+#include "chromosome_names.hpp"
+#include "region_signal.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -80,34 +82,8 @@ BinStatistic parse_statistic(const std::string& value) {
     return dtp::parse_statistic(value, "bin");
 }
 
-std::string chromosome_alias(const std::string& chrom) {
-    if (chrom.compare(0, 3, "chr") == 0) {
-        const auto suffix = chrom.substr(3);
-        return suffix == "M" ? "MT" : suffix;
-    }
-    return chrom == "MT" ? "chrM" : "chr" + chrom;
-}
-
-bool chromosome_size(bigWigFile_t* file, std::string& chrom,
-                     uint32_t& size) {
-    if (!file || !file->cl) return false;
-    for (int32_t i = 0; i < file->cl->nKeys; ++i) {
-        if (chrom == file->cl->chrom[i]) {
-            size = file->cl->len[i];
-            return true;
-        }
-    }
-    // Resolve aliases separately for every source, as stock deepTools does.
-    const auto alternate = chromosome_alias(chrom);
-    for (int32_t i = 0; i < file->cl->nKeys; ++i) {
-        if (alternate == file->cl->chrom[i]) {
-            chrom = alternate;
-            size = file->cl->len[i];
-            return true;
-        }
-    }
-    return false;
-}
+using dtp::chromosome_alias;
+using dtp::chromosome_size;
 
 std::vector<double> read_segment(bigWigFile_t* file,
                                  const std::string& path,
@@ -602,4 +578,5 @@ PYBIND11_MODULE(_compute_matrix_native, module) {
                "Return the chromosome names and lengths stored in a bigWig.");
     module.def("chromosome_alias", &chromosome_alias, py::arg("chrom"),
                "Return the alternate chromosome name used after an exact lookup fails.");
+    dtp::register_region_signal(module);
 }

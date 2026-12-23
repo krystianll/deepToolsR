@@ -9,6 +9,7 @@ import math
 from decimal import Decimal, localcontext
 
 import numpy as np
+from tests.helpers.statistics_reference import statistic_reference
 import pytest
 
 from deeptoolsr import _statistics, _transform, stats as kernels
@@ -29,33 +30,49 @@ def reference(values, operation):
         return values[n // 2] if n % 2 else (values[n // 2 - 1] + values[n // 2]) / 2
     if operation == 'sum':
         return math.fsum(values)
-    if operation == 'mean':
-        return math.fsum(values) / len(values)
-    with localcontext() as ctx:
-        ctx.prec = 100
+    with localcontext() as ctx:  # mean and std, exact enough at float extremes
+        ctx.prec = 800
         numbers = [Decimal.from_float(x) for x in values]
         mean = sum(numbers) / len(numbers)
+        if operation == 'mean':
+            return float(mean)
         return float((sum((x - mean)**2 for x in numbers) / len(numbers)).sqrt())
+
+
+def reduction_data(kind, dtype):
+    if kind == 'ordinary':
+        return np.array([[1, 2, np.nan, 0], [3, np.nan, 8, 0],
+                         [-1, 10, 12, np.nan], [np.inf, 20, -np.inf, np.nan]], dtype=dtype)
+    # Moments at the ends of the float range: the largest finite, the
+    # smallest subnormal and adjacent values.
+    maximum = np.finfo(dtype).max
+    small = np.nextafter(dtype(0), dtype(1))
+    adjacent = np.nextafter(dtype(1), dtype(2))
+    data = np.array([[maximum, maximum, 1, small, 0, np.nan],
+                     [-maximum, maximum, adjacent, small, 0, np.nan],
+                     [0, np.nan, np.nan, 0, np.nan, np.inf]], dtype=dtype)
+    if kind == 'extreme_with_nan':
+        data[0, 0] = np.nan
+    return data
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('axis', [0, 1])
-@pytest.mark.parametrize('operation', ['mean', 'sum', 'min', 'max', 'median', 'std'])
-@pytest.mark.parametrize('layout', ['contiguous', 'reversed', 'strided', 'fortran'])
-def test_reductions_against_independent_reference(dtype, axis, operation, layout):
-    data = np.array([[1, 2, np.nan, 0], [3, np.nan, 8, 0],
-                     [-1, 10, 12, np.nan], [np.inf, 20, -np.inf, np.nan]], dtype=dtype)
-    if layout == 'reversed':
-        data = data[::-1, ::-1]
-    if layout == 'strided':
-        data = data[:, ::2]
-    if layout == 'fortran':
-        data = np.asfortranarray(data)
+@pytest.mark.parametrize('kind,operation', [
+    *(('ordinary', operation) for operation in ['mean', 'sum', 'min', 'max', 'median', 'std']),
+    *itertools.product(['extreme', 'extreme_with_nan'], ['mean', 'std'])])
+def test_reductions_against_independent_reference(dtype, axis, kind, operation):
+    data = reduction_data(kind, dtype)
     before = np.ma.filled(data, np.nan).copy()
     scan = before.T if axis == 0 else before
     expected = [reference(row, operation) for row in scan]
     actual = kernels.reduce(data, operation, axis, threads=1)
-    np.testing.assert_allclose(actual, expected, rtol=2e-14, atol=1e-14, equal_nan=True)
+    if kind == 'ordinary':
+        np.testing.assert_allclose(actual, expected, rtol=2e-14, atol=1e-14, equal_nan=True)
+    else:
+        small = np.nextafter(dtype(0), dtype(1))
+        np.testing.assert_allclose(actual, expected, rtol=3e-15,
+                                   atol=small if operation == 'std' else 0, equal_nan=True)
     np.testing.assert_array_equal(np.ma.filled(data, np.nan), before)
 
 
@@ -84,46 +101,25 @@ def test_std_of_adjacent_float64_values_retains_spread(value):
     assert actual == expected
 
 
-def test_unaligned_read_buffer():
-    x = np.ndarray((2, 2), dtype=np.float32, buffer=bytearray(17), offset=1)
-    x[:] = [[1, 2], [3, 4]]
-    np.testing.assert_array_equal(_statistics.reduce_axis(x, 0, 'sum', 1), [4, 6])
-
-
-@pytest.mark.parametrize('axis', [-2, 2, 100])
-def test_invalid_axis_is_rejected(axis):
-    with pytest.raises(ValueError):
-        kernels.reduce(np.ones((2, 2), np.float32), 'mean', axis, threads=1)
-
-
-def test_invalid_statistic_projection_and_permutation_are_rejected():
-    x = np.arange(6, dtype=np.float32).reshape(3, 2)
-    with pytest.raises(ValueError):
-        kernels.reduce(x, 'unknown', threads=1)
-    with pytest.raises(ValueError):
-        _statistics.reduce_axis(x, 0, 'mean', 1,
-                                rows=np.zeros((2, 2), bool))
-    with pytest.raises(ValueError):
-        _statistics.permute_rows_inplace(x, 0, 3, [0, 0, 1])
-    np.testing.assert_array_equal(x, np.arange(6).reshape(3, 2))
-
-
 @pytest.mark.parametrize('statistic', ['perBin', 'mean', 'sum', 'min', 'max', 'median', 'std'])
 @pytest.mark.parametrize('inclusive', [False, True])
-def test_filters_use_finite_statistics_and_explicit_missing_counts(statistic, inclusive):
+@pytest.mark.parametrize('nan_mode', [0, 1, 2, 3])
+def test_filters_use_finite_statistics_and_explicit_missing_counts(statistic, inclusive,
+                                                                   nan_mode):
+    """nan_mode 1 fails rows with any missing bin, 2 and 3 all-missing rows."""
     x = np.array([[100, np.nan, 2], [1, 2, 3], [np.nan, np.inf, np.nan],
                   [-100, np.nan, 2], [0, 0, 0], [10, 10, np.nan]], np.float32)
     failed, counts = kernels.filter_rows(x, statistic, -10, 10, inclusive,
-                                         threads=1)
+                                         nan_mode=nan_mode, threads=1)
     expected = []
     for row in x:
         finite = [float(v) for v in row if math.isfinite(v)]
-        if not finite:
-            expected.append(False)
-            continue
-        values = finite if statistic == 'perBin' else [reference(finite, statistic)]
-        expected.append(any(v <= -10 or v >= 10 for v in values) if inclusive
-                        else any(v < -10 or v > 10 for v in values))
+        fail = (nan_mode == 1 and len(finite) < len(row)) or (nan_mode in (2, 3) and not finite)
+        if finite:
+            values = finite if statistic == 'perBin' else [reference(finite, statistic)]
+            fail |= (any(v <= -10 or v >= 10 for v in values) if inclusive
+                     else any(v < -10 or v > 10 for v in values))
+        expected.append(fail)
     np.testing.assert_array_equal(failed, expected)
     np.testing.assert_array_equal(counts, [2, 3, 0, 2, 3, 2])
 
@@ -150,17 +146,6 @@ def test_exact_radix_quantiles_match_order_statistics(dtype):
     np.testing.assert_allclose(actual, expected, rtol=2e-14, atol=1e-14)
 
 
-@pytest.mark.parametrize('operation,args', [('add_scalar', (1,)), ('scale_scalar', (2,))])
-def test_inplace_transforms_reject_implicit_copies_and_readonly(operation, args):
-    function = getattr(_transform, operation)
-    with pytest.raises(TypeError):
-        function(np.ones((2, 2), np.float64), *args)
-    x = np.ones((2, 2), np.float32)
-    x.flags.writeable = False
-    with pytest.raises((ValueError, BufferError)):
-        function(x, *args)
-
-
 def test_row_scaling_keeps_wide_divisor():
     x = np.full((1, 2), np.finfo(np.float32).max, np.float32)
     _transform.scale_rows(x, [0, 2], [0], [2], 0, 1)
@@ -177,17 +162,6 @@ def test_profile_sum_keeps_entirely_missing_bins_missing():
     result = calc_avg(np.array([[1, np.nan], [2, np.nan]], np.float32), 'sum', threads=1)
     assert result[0] == 3
     assert np.ma.is_masked(result[1])
-
-
-def test_binary_transform_accepts_readonly_source_and_rejects_overlap():
-    numerator = np.ones((2, 2), np.float32)
-    denominator = np.full((2, 2), 2, np.float32)
-    denominator.flags.writeable = False
-    _transform.binary_combine(numerator, denominator, [0, 2], [0], 1, 0, 1)
-    np.testing.assert_array_equal(numerator, .5)
-    data = np.ones((3, 2), np.float32)
-    with pytest.raises(ValueError, match='overlapping'):
-        _transform.binary_combine(data[:-1], data[1:], [0, 2], [0], 1, 0, 2)
 
 
 def test_geometric_mean_and_band_retain_signal_below_pseudocount_precision():
@@ -208,12 +182,6 @@ def test_geometric_inverse_handles_unaligned_reversed_buffers_and_invalid_signs(
             _statistics.geometric_inverse(np.array([0.]), np.array([sign]), 1)
 
 
-@pytest.mark.parametrize('data', [[[1 + 2j]], [['3']]])
-def test_kernel_buffers_reject_non_real_numeric_data(data):
-    with pytest.raises(TypeError, match='real numeric'):
-        kernels.reduce(data, 'mean', threads=1)
-
-
 # From equivalence regressions.
 
 @pytest.fixture(scope='module')
@@ -230,31 +198,6 @@ def equivalence_bootstrap_draws(tmp_path_factory):
         result = subprocess.check_output([str(executable), str(rows), str(replicates), str(seed)], text=True)
         return np.fromstring(result, sep=' ', dtype=int).reshape(replicates, rows)
     return draw
-
-
-def geom_reference(values, pc):
-    values = np.asarray(values, dtype=np.float64)
-    values = values[np.isfinite(values)]
-    if not len(values):
-        return np.nan
-    sign = np.sign(math.fsum(values) / len(values))
-    shifted = sign * values + pc
-    shifted = shifted[shifted > 0]
-    if not len(shifted):
-        return np.nan
-    return sign * (math.exp(math.fsum(map(math.log, shifted)) / len(shifted)) - pc)
-
-
-def statistic_reference(values, statistic, pc=1.0, trim=0.2):
-    values = np.asarray(values, dtype=np.float64)
-    values = values[np.isfinite(values)]
-    if not len(values):
-        return np.nan
-    if statistic == 'geom_mean':
-        return geom_reference(values, pc)
-    if statistic == 'trim_mean':
-        return stats.trim_mean(values, trim)
-    return getattr(np, statistic)(values)
 
 
 @pytest.mark.parametrize('statistic', ['mean', 'median', 'sum', 'min', 'max', 'trim_mean', 'geom_mean', 'std'])

@@ -7,7 +7,8 @@ import sys
 
 import pytest
 
-from deeptoolsr import _bigwig, _coverage, bamCoverage, regions
+from deeptoolsr import _bigwig, bamCoverage, regions
+from tests.helpers.coverage import record, write_bam
 
 pysam = pytest.importorskip("pysam")
 
@@ -86,13 +87,6 @@ def test_cram_and_sam_gz_coverage_equals_bam(alignments, tmp_path, threads, opti
         assert _bedgraph(alignments, kind, tmp_path, options + ["-p", threads]) == expected, kind
 
 
-def test_cram_read_counts_match_bam_index_statistics(alignments):
-    # CRAI stores no per-reference counts; they are counted from the CRAM.
-    bam = _coverage.bam_index_stats(str(alignments["bam"]))
-    assert bam["total_mapped"] == 590
-    assert _coverage.bam_index_stats(str(alignments["cram"])) == bam
-
-
 @pytest.fixture
 def tiny_bam(tmp_path):
     """One 1500 bp reference with one index bin, as in the damaged-index repros."""
@@ -108,11 +102,15 @@ def tiny_bam(tmp_path):
     (12, 0x26),    # the data bin moved off the chromosome (empty track)
     (14, 0xFF),    # bin id out of range (empty track)
     (15, 0xFF),    # bin id above INT_MAX (hung inside htslib)
-], ids=["n-ref", "moved-bin", "bad-bin", "negative-bin"])
+    (16, None),    # ends after a bin id (htslib freed a pointer it never set)
+], ids=["n-ref", "moved-bin", "bad-bin", "negative-bin", "cut-in-bin"])
 def test_damaged_bai_is_an_error(tiny_bam, tmp_path, offset, value):
     index = tiny_bam.parent / (tiny_bam.name + ".bai")
     data = bytearray(index.read_bytes())
-    data[offset] = value
+    if value is None:
+        del data[offset:]
+    else:
+        data[offset] = value
     index.write_bytes(bytes(data))
     run = subprocess.run(
         [sys.executable, "-c", "from deeptoolsr.bamCoverage import main; main()",
@@ -140,12 +138,91 @@ def test_damaged_csi_bin_is_an_error(tiny_bam, tmp_path):
     assert "bin id 4294967280 is impossible" in run.stderr and "re-index it" in run.stderr
 
 
+def _bai_without_pseudo_bin(data):
+    """The same BAI without the per-reference metadata bin 37450 (optional)."""
+    count = int.from_bytes(data[4:8], "little")
+    out, at = bytearray(data[:8]), 8
+    for _ in range(count):
+        bins, kept = int.from_bytes(data[at:at + 4], "little"), []
+        at += 4
+        for _ in range(bins):
+            size = 8 + 16 * int.from_bytes(data[at + 4:at + 8], "little")
+            if int.from_bytes(data[at:at + 4], "little") != 37450:
+                kept.append(data[at:at + size])
+            at += size
+        intervals = 4 + 8 * int.from_bytes(data[at:at + 4], "little")
+        out += len(kept).to_bytes(4, "little") + b"".join(kept) + data[at:at + intervals]
+        at += intervals
+    return bytes(out + data[at:])
+
+
+@pytest.mark.parametrize("damage, may_reject", [
+    ("foreign-bai", True),       # the index of another BAM: its first 3 of the 20 reads
+    ("no-pseudo-bin", False),    # valid BAI without the optional mapped-count bin
+    ("csi-depth-10", True),      # CSI header depth patched below the real one
+    ("csi-depth-19", True),
+])
+def test_index_gives_true_mapped_count_or_is_rejected(tiny_bam, tmp_path, damage, may_reject):
+    # CPM divides by the mapped count: 20 reads give 50000 per read. A wrong
+    # count from an index must never reach the track; the run either counts
+    # truly or stops asking to re-index.
+    bai = tiny_bam.parent / (tiny_bam.name + ".bai")
+    if damage == "foreign-bai":
+        # Same header, so the other file's data starts where this one's does.
+        reads = [record(f"r{i}", i * 70, -1, 0, 0, mtid=-1, cigar=((0, 50),)) for i in range(20)]
+        tiny_bam = tmp_path / "a" / "reads.bam"
+        other = tmp_path / "b" / "reads.bam"
+        for path, count in ((tiny_bam, 20), (other, 3)):
+            path.parent.mkdir()
+            write_bam(path, reads[:count], (1500,))
+        (tiny_bam.parent / "reads.bam.bai").write_bytes((other.parent / "reads.bam.bai").read_bytes())
+    elif damage == "no-pseudo-bin":
+        bai.write_bytes(_bai_without_pseudo_bin(bai.read_bytes()))
+    else:
+        bai.unlink()
+        pysam.index("-c", str(tiny_bam))
+        index = tiny_bam.parent / (tiny_bam.name + ".csi")
+        data = bytearray(gzip.decompress(index.read_bytes()))
+        data[8:12] = int(damage.rsplit("-", 1)[1]).to_bytes(4, "little")
+        index.write_bytes(gzip.compress(bytes(data)))
+    output = tmp_path / "out.bedgraph"
+    run = subprocess.run(
+        [sys.executable, "-c", "from deeptoolsr.bamCoverage import main; main()",
+         "-b", str(tiny_bam), "-o", str(output), "--outFileFormat", "bedgraph",
+         "-bs", "1", "--normalizeUsing", "CPM"],
+        capture_output=True, text=True, timeout=120)
+    if may_reject and run.returncode == 1 and "re-index it" in run.stderr:
+        assert not output.exists()
+        return
+    assert run.returncode == 0, run.stderr
+    first = output.read_text().splitlines()[0].split("\t")
+    assert first[1:3] == ["0", "50"] and float(first[3]) == pytest.approx(50000), first
+
+
 def test_empty_crai_is_an_error(alignments, tmp_path):
     cram = tmp_path / "reads.cram"
     cram.write_bytes(alignments["cram"].read_bytes())
     (tmp_path / "reads.cram.crai").write_bytes(gzip.compress(b""))
     with pytest.raises(SystemExit, match="does not match the file.*re-index it"):
         bamCoverage.main(["-b", str(cram), "-o", str(tmp_path / "out.bw")])
+
+
+def test_alignment_file_without_reads_gives_an_all_zero_track(tmp_path):
+    # A BAM or CRAM holding only a header is valid input: every bin is zero.
+    bam, cram = tmp_path / "empty.bam", tmp_path / "empty.cram"
+    _write_sorted(bam, {"HD": {"VN": "1.6", "SO": "coordinate"},
+                        "SQ": [{"SN": "chr1", "LN": 1000}]}, [])
+    with pysam.AlignmentFile(str(bam)) as src, pysam.AlignmentFile(
+            str(cram), "wc", template=src, format_options=[b"no_ref=1"]):
+        pass
+    pysam.index(str(cram))
+    tracks = {}
+    for path in (bam, cram):
+        out = tmp_path / (path.name + ".bedgraph")
+        bamCoverage.main(["-b", str(path), "-o", str(out), "--outFileFormat", "bedgraph", "-bs", "100"])
+        tracks[path.suffix] = out.read_text()
+    assert tracks[".bam"] == "chr1\t0\t1000\t0\n"
+    assert tracks[".cram"] == tracks[".bam"]
 
 
 def test_large_nearly_empty_chromosome_writes_a_bigwig(tmp_path):

@@ -8,7 +8,6 @@ import os
 
 import pytest
 
-from deeptoolsr.path_validation import portable_file_name
 from deeptoolsr.prepare import OptionError
 from deeptoolsr.session import PlotSession
 from tests.helpers.capture_series_goldens import write_input
@@ -85,27 +84,25 @@ def test_only_drawn_groups_are_written(matrix, tmp_path):
     assert (tmp_path / 'old_First.bed').read_bytes() == b'kept\n'
 
 
-@pytest.mark.parametrize('label,name', [
-    ('a/b\\c:d', 'a_b_c_d'), ('<>"|?*', '______'), ('tab\there', 'tab_here'),
-    ('dots. . ', 'dots'), ('con', 'con_'), ('LPT1.x', 'LPT1_.x'),
-    ('COM10', 'COM10'), ('plain name', 'plain name')])
-def test_portable_file_names(label, name):
-    assert portable_file_name(label) == name
-
-
-def test_labels_become_portable_file_names(matrix, tmp_path):
-    _run(matrix, tmp_path, '--regionsLabel', 'up/down', 'NUL', 'x?',
+@pytest.mark.parametrize('labels,files', [
+    (('up/down', 'NUL', 'x?'), ['p_NUL_.bed', 'p_up_down.bed', 'p_x_.bed']),
+    (('a/b\\c:d', '<>"|?*', 'tab\there'), ['p_______.bed', 'p_a_b_c_d.bed', 'p_tab_here.bed']),
+    (('dots. . ', 'con', 'LPT1.x'), ['p_LPT1_.x.bed', 'p_con_.bed', 'p_dots.bed']),
+    (('COM10', 'plain name', 'B'), ['p_B.bed', 'p_COM10.bed', 'p_plain name.bed']),
+])
+def test_labels_become_portable_file_names(matrix, tmp_path, labels, files):
+    _run(matrix, tmp_path, '--regionsLabel', *labels,
          '--outFileSortedRegionsPerGroup', str(tmp_path / 'p'))
-    assert _written(tmp_path) == ['p_NUL_.bed', 'p_up_down.bed', 'p_x_.bed']
+    assert _written(tmp_path) == files
 
 
 @pytest.mark.parametrize('labels,message', [
-    (('A', 'B', 'A'), "region groups 'A' and 'A' would both be written to "),
-    (('Up', 'B', 'up'), "region groups 'Up' and 'up' would both be written"),
-    (('a/b', 'a_b', 'c'), "region groups 'a/b' and 'a_b' would both"),
+    (('A', 'B', 'A'), "'A'.*'A'"),
+    (('Up', 'B', 'up'), "'Up'.*'up'"),
+    (('a/b', 'a_b', 'c'), "'a/b'.*'a_b'"),
 ])
 def test_clashing_names_write_nothing(matrix, tmp_path, labels, message):
-    with pytest.raises(OptionError, match=message + '.*--regionsLabel'):
+    with pytest.raises(OptionError, match='(?s)' + message + '.*--regionsLabel'):
         _run(matrix, tmp_path, '--regionsLabel', *labels,
              '--sameGroupLabels', 'together', '--outFileSortedRegions',
              str(tmp_path / 'all.bed'), '--outFileSortedRegionsPerGroup',

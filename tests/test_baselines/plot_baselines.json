@@ -19,12 +19,15 @@
       "matrix_by_row": "b08ae5cc64cca15025210fbc3183d65b16892fd47d97b7ca4ba47beb667a881e",
       "matrix_by_row_outer": "a80ba3632f591856a8210367eb0048d625a06bf0abbcb2027955fb5abd5042d9",
       "matrix_ci_summary": "6c97b3a15f1d501252879bcd049dd890b3721587644f8ef2f2c7657909e93519",
+      "matrix_colorbar_below_common_enlarges": "64f658a426885cceecccb578d391c261dc724a82214be7887c47df0b8e5c6fc9",
       "matrix_colorbar_scopes_below": "d95957a57e848343db32e28d64ed683b787c909d88588fbb2d22e423a4c923b4",
       "matrix_colorbar_scopes_below_common": "f737aa768871092c89b4711f8879a822a6e2d49827c7d4e62bd91f992f7d844f",
       "matrix_colorbar_scopes_right": "093af51b8f55128068ff77cd796740e3504d9ee97f3ddf9f03a4d48b8e5fd083",
       "matrix_grid_columns": "093af51b8f55128068ff77cd796740e3504d9ee97f3ddf9f03a4d48b8e5fd083",
       "matrix_grid_columns_outer": "9db8194e1b2e8c8dd85316e23cd4427edeed7aff3ca74578eb44bf053044101f",
+      "matrix_heatmap_column_gap_cap": "deb19afa83b4feb53071e4cb769c205a6c3e7389205bfc4ceedc2d56c29c59de",
       "matrix_label_runs": "448a01e4eabbee68da8d094de5c429f4a1321ba1962c61d8fce1964c22b5a835",
+      "matrix_long_x_headers_wrap": "1d2a7c193893697faf2b13b7afcd8ac6ba08b48ae9f52695c4bf7e2bbd043207",
       "matrix_multi_sample_cell": "5dad25eed6866eb51c7b46285abaf937db2640d02a15dd28aef87082b3f6188e",
       "matrix_nested_headers": "a2969a313f590c4dccdaf3388b40537b151cb818a7c89811b302b27e25891383",
       "matrix_nested_row_headers": "73c22c3db2d4f171b1a261ab76af815f510bbc9e054ee2cc39600c3cf2394e7b",
@@ -32,6 +35,8 @@
       "matrix_pergroup_sets": "0b3729a8c334ebd32b2bfbc34108579571c3411c41bacb48fd2eec196ff3aec5",
       "matrix_profile_only_equivalence": "7129f696ee212912429c39cb28ce8b6ad188a82e3537c21353a937ba41df5923",
       "matrix_series_heatmap_grid": "7d330becefe4fc04e8d07132e1c13f48b53529d72be4caad49929d1532a71222",
+      "matrix_stack_span_strict": "aac5b797e48546ea3d158fdbb0c46b38f2aaa8b852d8f6cd8c995c070d432709",
+      "matrix_title_gap_growth_off": "14d0eb588562c0d1a20309ff0acaee0a14e6d977a19a05a3bbb14360ec31b37a",
       "matrix_x_runs": "524acca53429f12ef19ce9e019e44e08a128febb9bde41cbce591f7c0e71a905",
       "matrix_x_runs_outer": "f995e8e99005702f4471603c4d2cac515e9cd5539c369313eb0d6be02d6e0fd9",
       "profile_basic": "4ff6d20e31d95a2cf73e3d3ea6b7b04283f191fb1128c6b4dcb5e02e53a40da2",
@@ -10490,6 +10495,520 @@
         ]
       }
     },
+    "matrix_colorbar_below_common_enlarges": {
+      "artist_state": {
+        "cell/1/1/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/2/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/3/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/4/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "colorbar/figure/1": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-2",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-1",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "0",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "1",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              -2.0,
+              -1.0,
+              0.0,
+              1.0
+            ]
+          }
+        },
+        "colorbar/figure/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-2",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-1",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "0",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "1",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              -2.0,
+              -1.0,
+              0.0,
+              1.0
+            ]
+          }
+        },
+        "colorbar/figure/3": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-1.5",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-1.0",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-0.5",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "0.0",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "0.5",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "1.0",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              -1.5,
+              -1.0,
+              -0.5,
+              0.0,
+              0.5,
+              1.0
+            ]
+          }
+        },
+        "colorbar/figure/4": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-1.0",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "-0.5",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "0.0",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "0.5",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "1.0",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              -1.0,
+              -0.5,
+              0.0,
+              0.5,
+              1.0
+            ]
+          }
+        }
+      },
+      "figure_size": [
+        633.9291,
+        402.4646
+      ],
+      "label_selections": [
+        {
+          "choices": [
+            [
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.014111111111111126",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.0",
+          "solver": "shared_gap"
+        }
+      ],
+      "roles": {
+        "cell/1/1/block/1": [
+          23.0,
+          242.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/1/block/2": [
+          23.0,
+          97.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/1/title": [
+          84.2763,
+          384.4646,
+          19.1797,
+          10.0
+        ],
+        "cell/1/2/block/1": [
+          172.7323,
+          242.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/2/block/2": [
+          172.7323,
+          97.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/2/title": [
+          234.0086,
+          384.4646,
+          19.1797,
+          10.0
+        ],
+        "cell/1/3/block/1": [
+          322.4646,
+          242.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/3/block/2": [
+          322.4646,
+          97.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/3/title": [
+          383.7409,
+          384.4646,
+          19.1797,
+          10.0
+        ],
+        "cell/1/4/block/1": [
+          472.1969,
+          242.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/4/block/2": [
+          472.1969,
+          97.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/4/title": [
+          533.4731,
+          384.4646,
+          19.1797,
+          10.0
+        ],
+        "colorbar/figure/1": [
+          95.2411,
+          55.0,
+          141.7323,
+          9.0
+        ],
+        "colorbar/figure/2": [
+          246.7234,
+          55.0,
+          141.7323,
+          9.0
+        ],
+        "colorbar/figure/3": [
+          399.9557,
+          55.0,
+          141.7323,
+          9.0
+        ],
+        "colorbar/figure/4": [
+          247.5984,
+          23.0,
+          141.7323,
+          9.0
+        ],
+        "indicator/1": [
+          8.0,
+          97.0,
+          9.0,
+          283.4646
+        ],
+        "label/stack/1/1/1": [
+          617.9291,
+          288.618,
+          8.0,
+          45.9609
+        ],
+        "label/stack/1/1/2": [
+          617.9291,
+          142.8857,
+          8.0,
+          45.9609
+        ],
+        "label/x/1/1": [
+          57.5224,
+          72.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/2/1": [
+          207.2547,
+          72.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/3/1": [
+          356.987,
+          72.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/4/1": [
+          506.7192,
+          72.0,
+          72.6875,
+          8.0
+        ]
+      }
+    },
     "matrix_colorbar_scopes_below": {
       "artist_state": {
         "cell/1/1/block/2": {
@@ -14974,6 +15493,704 @@
         ]
       }
     },
+    "matrix_heatmap_column_gap_cap": {
+      "artist_state": {
+        "cell/1/1/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/1/profile": {
+          "x": {
+            "label_sides": [],
+            "labels": [],
+            "locations": [
+              0.0,
+              100.0,
+              199.0
+            ]
+          },
+          "y": {
+            "label_sides": [
+              "left"
+            ],
+            "labels": [
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "\u22120.25",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.00",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.25",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.50",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.75",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "1.00",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "1.25",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "1.50",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              -0.25,
+              0.0,
+              0.25,
+              0.5,
+              0.75,
+              1.0,
+              1.25,
+              1.5
+            ]
+          }
+        },
+        "cell/1/2/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/2/profile": {
+          "x": {
+            "label_sides": [],
+            "labels": [],
+            "locations": [
+              0.0,
+              100.0,
+              199.0
+            ]
+          },
+          "y": {
+            "label_sides": [],
+            "labels": [],
+            "locations": [
+              -0.25,
+              0.0,
+              0.25,
+              0.5,
+              0.75,
+              1.0,
+              1.25,
+              1.5
+            ]
+          }
+        },
+        "cell/2/1/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/2/1/profile": {
+          "x": {
+            "label_sides": [],
+            "labels": [],
+            "locations": [
+              0.0,
+              100.0,
+              199.0
+            ]
+          },
+          "y": {
+            "label_sides": [
+              "left"
+            ],
+            "labels": [
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "\u22120.25",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.00",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.25",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.50",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "0.75",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "1.00",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "1.25",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "1.50",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              -0.25,
+              0.0,
+              0.25,
+              0.5,
+              0.75,
+              1.0,
+              1.25,
+              1.5
+            ]
+          }
+        },
+        "cell/2/2/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/2/2/profile": {
+          "x": {
+            "label_sides": [],
+            "labels": [],
+            "locations": [
+              0.0,
+              100.0,
+              199.0
+            ]
+          },
+          "y": {
+            "label_sides": [],
+            "labels": [],
+            "locations": [
+              -0.25,
+              0.0,
+              0.25,
+              0.5,
+              0.75,
+              1.0,
+              1.25,
+              1.5
+            ]
+          }
+        },
+        "colorbar/row/1/1": {
+          "y": {
+            "label_sides": [
+              "right"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "0.0",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "1.5",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "3.0",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.0,
+              1.5,
+              3.0
+            ]
+          }
+        },
+        "colorbar/row/2/1": {
+          "y": {
+            "label_sides": [
+              "right"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "0.0",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "1.5",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "3.0",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.0,
+              1.5,
+              3.0
+            ]
+          }
+        }
+      },
+      "figure_size": [
+        406.3802,
+        557.9258
+      ],
+      "label_selections": [
+        {
+          "choices": [
+            [
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.1603945903979666",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0
+            ],
+            [
+              1
+            ]
+          ],
+          "objective_cost": "0.2560194805313771",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.1603945903979666",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0
+            ],
+            [
+              1
+            ]
+          ],
+          "objective_cost": "0.2560194805313771",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.0",
+          "solver": "shared_gap"
+        }
+      ],
+      "roles": {
+        "cell/1/1/block/1": [
+          37.0,
+          353.9238,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/1/block/2": [
+          37.0,
+          303.9629,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/1/profile": [
+          37.0,
+          394.1935,
+          141.7323,
+          141.7323
+        ],
+        "cell/1/1/title": [
+          98.2763,
+          539.9258,
+          19.1797,
+          10.0
+        ],
+        "cell/1/2/block/1": [
+          207.9354,
+          353.9238,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/2/block/2": [
+          207.9354,
+          303.9629,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/2/profile": [
+          207.9354,
+          394.1935,
+          141.7323,
+          141.7323
+        ],
+        "cell/1/2/title": [
+          269.2117,
+          539.9258,
+          19.1797,
+          10.0
+        ],
+        "cell/2/1/block/1": [
+          37.0,
+          82.9609,
+          141.7323,
+          38.5197
+        ],
+        "cell/2/1/block/2": [
+          37.0,
+          33.0,
+          141.7323,
+          38.5197
+        ],
+        "cell/2/1/profile": [
+          37.0,
+          123.2306,
+          141.7323,
+          141.7323
+        ],
+        "cell/2/1/title": [
+          98.2763,
+          268.9629,
+          19.1797,
+          10.0
+        ],
+        "cell/2/2/block/1": [
+          207.9354,
+          82.9609,
+          141.7323,
+          38.5197
+        ],
+        "cell/2/2/block/2": [
+          207.9354,
+          33.0,
+          141.7323,
+          38.5197
+        ],
+        "cell/2/2/profile": [
+          207.9354,
+          123.2306,
+          141.7323,
+          141.7323
+        ],
+        "cell/2/2/title": [
+          269.2117,
+          268.9629,
+          19.1797,
+          10.0
+        ],
+        "colorbar/row/1/1": [
+          369.6677,
+          303.9629,
+          9.0,
+          88.4806
+        ],
+        "colorbar/row/2/1": [
+          369.6677,
+          33.0,
+          9.0,
+          88.4806
+        ],
+        "indicator/1": [
+          22.0,
+          303.9629,
+          9.0,
+          88.4806
+        ],
+        "indicator/2": [
+          22.0,
+          33.0,
+          9.0,
+          88.4806
+        ],
+        "label/heatmap_y/1/1": [
+          8.0,
+          328.6056,
+          8.0,
+          39.1953
+        ],
+        "label/heatmap_y/1/2": [
+          186.7323,
+          322.797,
+          19.2031,
+          50.8125
+        ],
+        "label/heatmap_y/2/1": [
+          8.0,
+          57.6427,
+          8.0,
+          39.1953
+        ],
+        "label/heatmap_y/2/2": [
+          186.7323,
+          51.8341,
+          19.2031,
+          50.8125
+        ],
+        "label/stack/1/1/1": [
+          353.6677,
+          350.2032,
+          8.0,
+          45.9609
+        ],
+        "label/stack/1/1/2": [
+          353.6677,
+          300.2423,
+          8.0,
+          45.9609
+        ],
+        "label/stack/2/1/1": [
+          353.6677,
+          79.2403,
+          8.0,
+          45.9609
+        ],
+        "label/stack/2/1/2": [
+          353.6677,
+          29.2794,
+          8.0,
+          45.9609
+        ],
+        "label/x/1/1": [
+          71.5224,
+          278.9629,
+          72.6875,
+          8.0
+        ],
+        "label/x/1/2": [
+          71.5224,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/2/1": [
+          242.4578,
+          278.9629,
+          72.6875,
+          8.0
+        ],
+        "label/x/2/2": [
+          242.4578,
+          8.0,
+          72.6875,
+          8.0
+        ]
+      }
+    },
     "matrix_label_runs": {
       "artist_state": {
         "cell/1/1/block/2": {
@@ -15338,6 +16555,377 @@
           8.0,
           72.6875,
           8.0
+        ]
+      }
+    },
+    "matrix_long_x_headers_wrap": {
+      "artist_state": {
+        "cell/1/1/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/2/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/3/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/4/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "colorbar/row/1/1": {
+          "y": {
+            "label_sides": [
+              "right"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "0",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "1",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "2",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "3",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.0,
+              1.0,
+              2.0,
+              3.0
+            ]
+          }
+        }
+      },
+      "figure_size": [
+        663.0141,
+        371.2685
+      ],
+      "label_selections": [
+        {
+          "choices": [
+            [
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.014111111111111126",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.1600161317663613",
+          "solver": "shared_gap"
+        }
+      ],
+      "roles": {
+        "cell/1/1/block/1": [
+          23.0,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/1/block/2": [
+          23.0,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/1/title": [
+          69.7724,
+          320.4646,
+          48.1875,
+          10.0
+        ],
+        "cell/1/2/block/1": [
+          172.7323,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/2/block/2": [
+          172.7323,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/2/title": [
+          229.0789,
+          320.4646,
+          29.0391,
+          10.0
+        ],
+        "cell/1/3/block/1": [
+          322.4646,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/3/block/2": [
+          322.4646,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/3/title": [
+          369.237,
+          320.4646,
+          48.1875,
+          10.0
+        ],
+        "cell/1/4/block/1": [
+          472.1969,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/4/block/2": [
+          472.1969,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/4/title": [
+          528.5435,
+          320.4646,
+          29.0391,
+          10.0
+        ],
+        "colorbar/row/1/1": [
+          633.9291,
+          33.0,
+          9.0,
+          283.4646
+        ],
+        "indicator/1": [
+          8.0,
+          33.0,
+          9.0,
+          283.4646
+        ],
+        "label/header_x/1/1/1": [
+          80.3573,
+          339.2646,
+          176.75,
+          24.0039
+        ],
+        "label/header_x/1/1/2": [
+          377.8961,
+          339.2646,
+          180.6016,
+          24.0039
+        ],
+        "label/stack/1/1/1": [
+          617.9291,
+          224.618,
+          8.0,
+          45.9609
+        ],
+        "label/stack/1/1/2": [
+          617.9291,
+          78.8857,
+          8.0,
+          45.9609
+        ],
+        "label/x/1/1": [
+          57.5224,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/2/1": [
+          207.2547,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/3/1": [
+          356.987,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/4/1": [
+          506.7192,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "rule/header_x/1/1/1": [
+          25.0,
+          334.4646,
+          287.4646,
+          0.8
+        ],
+        "rule/header_x/1/1/2": [
+          324.4646,
+          334.4646,
+          287.4646,
+          0.8
         ]
       }
     },
@@ -18964,6 +20552,678 @@
         ],
         "label/x/2/2": [
           282.6698,
+          8.0,
+          72.6875,
+          8.0
+        ]
+      }
+    },
+    "matrix_stack_span_strict": {
+      "artist_state": {
+        "cell/1/1/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/2/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/3/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/4/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "colorbar/row/1/1": {
+          "y": {
+            "label_sides": [
+              "right"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "0.0",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "1.5",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "3.0",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.0,
+              1.5,
+              3.0
+            ]
+          }
+        }
+      },
+      "figure_size": [
+        691.4463,
+        140.0394
+      ],
+      "label_selections": [
+        {
+          "choices": [
+            [
+              2,
+              2
+            ]
+          ],
+          "objective_cost": "0.42300392658886576",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.0",
+          "solver": "shared_gap"
+        }
+      ],
+      "roles": {
+        "cell/1/1/block/1": [
+          23.0,
+          79.5197,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/1/block/2": [
+          23.0,
+          33.0,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/1/title": [
+          84.2763,
+          122.0394,
+          19.1797,
+          10.0
+        ],
+        "cell/1/2/block/1": [
+          172.7323,
+          79.5197,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/2/block/2": [
+          172.7323,
+          33.0,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/2/title": [
+          234.0086,
+          122.0394,
+          19.1797,
+          10.0
+        ],
+        "cell/1/3/block/1": [
+          322.4646,
+          79.5197,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/3/block/2": [
+          322.4646,
+          33.0,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/3/title": [
+          383.7409,
+          122.0394,
+          19.1797,
+          10.0
+        ],
+        "cell/1/4/block/1": [
+          472.1969,
+          79.5197,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/4/block/2": [
+          472.1969,
+          33.0,
+          141.7323,
+          38.5197
+        ],
+        "cell/1/4/title": [
+          533.4731,
+          122.0394,
+          19.1797,
+          10.0
+        ],
+        "colorbar/row/1/1": [
+          654.7338,
+          33.0,
+          9.0,
+          85.0394
+        ],
+        "indicator/1": [
+          8.0,
+          33.0,
+          9.0,
+          85.0394
+        ],
+        "label/stack/1/1/1": [
+          617.9291,
+          75.1702,
+          28.8047,
+          47.2188
+        ],
+        "label/stack/1/1/2": [
+          617.9291,
+          33.4356,
+          28.8047,
+          37.6484
+        ],
+        "label/x/1/1": [
+          57.5224,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/2/1": [
+          207.2547,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/3/1": [
+          356.987,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/4/1": [
+          506.7192,
+          8.0,
+          72.6875,
+          8.0
+        ]
+      }
+    },
+    "matrix_title_gap_growth_off": {
+      "artist_state": {
+        "cell/1/1/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/2/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/3/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "cell/1/4/block/2": {
+          "x": {
+            "label_sides": [
+              "bottom"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "-100 bp",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "center",
+                "rotation": 0.0,
+                "text": "TSS",
+                "va": "top",
+                "visible": true
+              },
+              {
+                "ha": "right",
+                "rotation": 0.0,
+                "text": "100 bp",
+                "va": "top",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.5,
+              100.5,
+              199.5
+            ]
+          }
+        },
+        "colorbar/row/1/1": {
+          "y": {
+            "label_sides": [
+              "right"
+            ],
+            "labels": [
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "0",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "1",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "2",
+                "va": "center_baseline",
+                "visible": true
+              },
+              {
+                "ha": "left",
+                "rotation": 0.0,
+                "text": "3",
+                "va": "center_baseline",
+                "visible": true
+              }
+            ],
+            "locations": [
+              0.0,
+              1.0,
+              2.0,
+              3.0
+            ]
+          }
+        }
+      },
+      "figure_size": [
+        663.0141,
+        338.4646
+      ],
+      "label_selections": [
+        {
+          "choices": [
+            [
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.014111111111111126",
+          "solver": "shared_gap"
+        },
+        {
+          "choices": [
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "objective_cost": "0.0",
+          "solver": "shared_gap"
+        }
+      ],
+      "roles": {
+        "cell/1/1/block/1": [
+          23.0,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/1/block/2": [
+          23.0,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/1/title": [
+          22.8661,
+          320.4646,
+          142.0,
+          10.0
+        ],
+        "cell/1/2/block/1": [
+          172.7323,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/2/block/2": [
+          172.7323,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/2/title": [
+          172.7976,
+          320.4646,
+          141.6016,
+          10.0
+        ],
+        "cell/1/3/block/1": [
+          322.4646,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/3/block/2": [
+          322.4646,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/3/title": [
+          318.4127,
+          320.4646,
+          149.8359,
+          10.0
+        ],
+        "cell/1/4/block/1": [
+          472.1969,
+          178.7323,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/4/block/2": [
+          472.1969,
+          33.0,
+          141.7323,
+          137.7323
+        ],
+        "cell/1/4/title": [
+          471.3247,
+          320.4646,
+          143.4766,
+          10.0
+        ],
+        "colorbar/row/1/1": [
+          633.9291,
+          33.0,
+          9.0,
+          283.4646
+        ],
+        "indicator/1": [
+          8.0,
+          33.0,
+          9.0,
+          283.4646
+        ],
+        "label/stack/1/1/1": [
+          617.9291,
+          224.618,
+          8.0,
+          45.9609
+        ],
+        "label/stack/1/1/2": [
+          617.9291,
+          78.8857,
+          8.0,
+          45.9609
+        ],
+        "label/x/1/1": [
+          57.5224,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/2/1": [
+          207.2547,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/3/1": [
+          356.987,
+          8.0,
+          72.6875,
+          8.0
+        ],
+        "label/x/4/1": [
+          506.7192,
           8.0,
           72.6875,
           8.0

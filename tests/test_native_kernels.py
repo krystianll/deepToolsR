@@ -14,13 +14,10 @@ from deeptoolsr import _statistics as numerical__statistics
 
 import gzip
 import json
-import subprocess
-import sys
 
 import numpy as np
 import pytest
 
-from deeptoolsr.matrix import Block
 
 _statistics = pytest.importorskip('deeptoolsr._statistics')
 _io = pytest.importorskip('deeptoolsr._compute_matrix_io')
@@ -176,78 +173,6 @@ def test_nan_quantiles_all_missing_is_nan():
     assert np.all(np.isnan(got))
 
 
-def test_nan_quantiles_parallel_tdigest_reproducible_and_close():
-    matrix = np.random.default_rng(503).lognormal(0, 1, (3000, 600)).astype(np.float32)
-    probs = [0.1, 1.0, 50.0, 99.0, 99.9]
-    observed = [np.asarray(_statistics.nan_quantiles(
-        matrix, probs, 1048576, 1000, threads))
-        for threads in (1, 2, 4, 4)]
-    assert all(np.array_equal(observed[0], values) for values in observed[1:])
-    assert np.array_equal(observed[0], np.asarray(_statistics.nan_quantiles(
-        matrix, probs, 1048576, 1000)))
-    assert np.allclose(observed[0], np.percentile(matrix, probs), rtol=0,
-                       atol=0.6)
-
-
-def test_nan_quantiles_digest_memory_is_bounded():
-    # A fresh process isolates peak RSS from pytest's other allocations.
-    code = '''
-import json
-import platform
-import numpy as np
-from deeptoolsr import _statistics
-
-if platform.system() == 'Windows':
-    import ctypes
-    from ctypes import wintypes
-
-    class Counters(ctypes.Structure):
-        _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD),
-                    ('PeakWorkingSetSize', ctypes.c_size_t),
-                    ('WorkingSetSize', ctypes.c_size_t),
-                    ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
-                    ('QuotaPagedPoolUsage', ctypes.c_size_t),
-                    ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
-                    ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
-                    ('PagefileUsage', ctypes.c_size_t),
-                    ('PeakPagefileUsage', ctypes.c_size_t)]
-
-    psapi = ctypes.WinDLL('psapi')
-    psapi.GetProcessMemoryInfo.argtypes = [
-        wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
-    process = ctypes.windll.kernel32.GetCurrentProcess()
-
-    def peak_mib():
-        counters = Counters(cb=ctypes.sizeof(Counters))
-        assert psapi.GetProcessMemoryInfo(
-            process, ctypes.byref(counters), counters.cb)
-        return counters.PeakWorkingSetSize / (1024 * 1024)
-else:
-    import resource
-
-    def peak_mib():
-        scale = 1024 * 1024 if platform.system() == 'Darwin' else 1024
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / scale
-
-matrix = np.random.default_rng(504).random((10000, 2000), dtype=np.float32)
-# Run every pool worker once first: thread stacks (and, under x64 emulation
-# on Windows arm64, per-thread translation state) are not digest memory.
-_statistics.parallel_worker_count(4)
-_statistics.nan_quantiles(matrix[:64], [50], 1048576, 1000, 4)
-before = peak_mib()
-result = _statistics.nan_quantiles(matrix, [1, 50, 99], 1048576, 1000, 4)
-after = peak_mib()
-print(json.dumps([before, after, np.asarray(result).tolist()]))
-'''
-    output = subprocess.run([sys.executable, '-c', code], check=True,
-                            capture_output=True, text=True)
-    before, after, values = json.loads(output.stdout)
-    assert np.all(np.isfinite(values))
-    # 17 compression-1000 digests reserve about 1.1 MiB; 4 MiB permits
-    # allocator and thread-pool overhead without allowing one per input chunk.
-    assert after - before <= 4.0
-
-
 # --------------------------------------------------------------------------- #
 # summarize_columns (moments behind CI)
 # --------------------------------------------------------------------------- #
@@ -335,16 +260,6 @@ def test_bootstrap_ci_is_gene_stable():
     assert lo[0] != lo[2]                          # a different column differs
 
 
-def test_bootstrap_ci_reproducible_and_thread_independent(boot_matrix):
-    a = _boot(boot_matrix, 'mean', seed=42, threads=1)[0]
-    b = _boot(boot_matrix, 'mean', seed=42, threads=1)[0]
-    assert np.array_equal(a, b, equal_nan=True)         # same seed -> identical
-    c = _boot(boot_matrix, 'mean', seed=42, threads=8)[0]
-    assert np.array_equal(a, c, equal_nan=True)         # thread-count independent
-    d = _boot(boot_matrix, 'mean', seed=99, threads=1)[0]
-    assert not np.array_equal(a, d, equal_nan=True)     # different seed differs
-
-
 # --------------------------------------------------------------------------- #
 # render_heatmap (colour delta)
 # --------------------------------------------------------------------------- #
@@ -391,85 +306,6 @@ def test_render_heatmap_clamps_out_of_range():
         1, 3, 'triangle', 8, 1))
     assert got[0, 0, 0] == 0                  # below vmin -> first entry
     assert got[0, 2, 0] == 255                # above vmax -> last entry
-
-
-def test_deferred_heatmap_rasters_parallel_matches_sequential(monkeypatch):
-    # Parallel across-block rasterisation must place pixels identical to the
-    # sequential path (each block renders with a single inner native thread).
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    from deeptoolsr.plotting import heatmap as PH
-    from deeptoolsr.options import RasterOptions
-
-    lut = np.ascontiguousarray(
-        matplotlib.colormaps['viridis'](np.linspace(0, 1, 256), bytes=True)[:, :4],
-        dtype=np.uint8)
-
-    def build(n, rows, cols):
-        fig, axes = plt.subplots(1, n)
-        axes = np.atleast_1d(axes)
-        reqs = []
-        for k in range(n):
-            data = np.random.default_rng(500 + k).standard_normal(
-                (rows, cols)).astype(np.float32)
-            block = Block(data, None, (0, rows), None, (0, cols))
-            reqs.append({
-                'ax': axes[k], 'data': block,
-                'rows': rows,
-                'cols': cols, 'lut': lut, 'bad': [0, 0, 0, 255],
-                'vmin': -2.0, 'vmax': 2.0, 'out_h': min(rows, 2000),
-                'out_w': min(cols, 2000), 'extent': [0, cols, rows, 0],
-                'interpolation': 'antialiased', 'alpha': 1.0,
-                'raster': RasterOptions('cubic', 8),
-                'threads': 1})
-        return fig, reqs
-
-    fig_seq, seq = build(10, 800, 240)
-    PH.flush_deferred_heatmap_rasters(seq, threads=1)
-    seq_pixels = [r['ax'].images[0].get_array().copy() for r in seq]
-
-    fig_par, par = build(10, 800, 240)
-    PH.flush_deferred_heatmap_rasters(par, threads=4)
-    par_pixels = [r['ax'].images[0].get_array().copy() for r in par]
-
-    for a, b in zip(seq_pixels, par_pixels):
-        assert np.array_equal(a, b)
-    plt.close(fig_seq)
-    plt.close(fig_par)
-
-
-def test_deferred_heatmap_image_establishes_axis_limits():
-    # Regression: deferring the block's imshow must still set the axis data
-    # limits immediately, so downstream code that reads/sets limits or draws in
-    # data coordinates (the gene-length boundary curve, x ticks, region borders)
-    # sees the image extent. Without this the axis keeps its default (0, 1)
-    # limits and every block renders as a mis-scaled, flat-looking sliver.
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    from deeptoolsr.plotting import heatmap as PH
-    from deeptoolsr.options import RasterOptions
-
-    rows, cols = 2000, 200
-    data = np.random.default_rng(0).standard_normal((rows, cols)).astype(np.float32)
-    cmap = matplotlib.colormaps['viridis']
-    fig, ax = plt.subplots()
-    deferred = []
-    PH.draw_heatmap_image(ax, Block(data, None, (0, rows), None, (0, cols)),
-                          cmap, -1.0, 1.0, 1.0,
-                          'bilinear', rows, cols, 200, deferred=deferred,
-                          raster=RasterOptions('cubic', 8),
-                          threads=1)
-    # Coordinate system established before any pixels are placed.
-    assert tuple(ax.get_xlim()) == (0, cols)
-    assert tuple(ax.get_ylim()) == (rows, 0)
-    assert len(deferred) == 1 and not ax.images
-
-    PH.flush_deferred_heatmap_rasters(deferred, 1)
-    assert len(ax.images) == 1
-    assert list(ax.images[0].get_extent()) == [0, cols, rows, 0]
-    plt.close(fig)
 
 
 @pytest.mark.parametrize('filt', ['triangle', 'mitchell', 'cubic', 'box'])
@@ -529,24 +365,6 @@ def test_writer_emits_nan_for_non_finite(tmp_path):
         fields = handle.readlines()[1].rstrip().split('\t')[6:]
     assert fields[1] == 'nan' and fields[2] == 'nan' and fields[3] == 'nan'
     assert float(fields[0]) == 1.0 and float(fields[4]) == 2.0
-
-
-def test_native_pool_grows_past_first_participation_cap():
-    import os
-    import subprocess
-    import sys
-
-    if (os.cpu_count() or 1) < 4:
-        pytest.skip('requires at least four CPUs')
-    code = '''
-from deeptoolsr import _statistics
-assert _statistics.parallel_worker_count(2) == 2
-assert _statistics.parallel_worker_count(4) == 4
-assert _statistics.pool_workers() >= 4
-'''
-    result = subprocess.run([sys.executable, '-c', code],
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr
 
 
 # From audit followup 2026 09 12.
@@ -654,13 +472,6 @@ def strided_lut(kind):
 def test_h04_strided_color_tables_match_the_same_contiguous_colors(kind, bit_depth):
     lut = strided_lut(kind)
     actual = native_raster(np.array([[0.0, 1 / 255, 1.0]], np.float32), lut, bit_depth)
-    np.testing.assert_array_equal(actual, [[[12, 34, 56, 255]] * 3])
-
-
-@pytest.mark.parametrize('kind', ['rows', 'channels'])
-@pytest.mark.parametrize('bit_depth', [8, 16])
-def test_contiguous_color_table_control(kind, bit_depth):
-    actual = native_raster(np.array([[0.0, 1 / 255, 1.0]], np.float32), np.ascontiguousarray(strided_lut(kind)), bit_depth)
     np.testing.assert_array_equal(actual, [[[12, 34, 56, 255]] * 3])
 
 

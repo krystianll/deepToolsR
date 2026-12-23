@@ -9,7 +9,10 @@ import sys
 import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+
+from tests.helpers.describe_matrix import write_three_group_matrix
 
 
 MATRIX = Path(__file__).parent / 'test_heatmapper' / 'master_multi.mat.gz'
@@ -86,29 +89,22 @@ def command(tmp_path, name='plotProfileR', suffix='a', extra=()):
             *extra]
 
 
-def test_serve_parser_defaults_and_cache_budget():
-    from deeptoolsr.deeptoolsr_list_tools import parse_arguments
-
-    parser = parse_arguments()
-    args = parser.parse_args(['serve'])
-    assert args.config == 'auto'
-    assert args.numberOfProcessors is None
-    assert args.cacheBytes is None
-    assert parser.parse_args(['serve', '--config', 'auto', '-p', '4',
-                              '--cacheBytes', '0']).cacheBytes == 0
-    with pytest.raises(SystemExit) as error:
-        parser.parse_args(['serve', '--cacheBytes', '-1'])
-    assert error.value.code == 2
+def test_serve_refuses_a_negative_cache_budget():
+    result = subprocess.run(
+        [sys.executable, '-c',
+         'from deeptoolsr.deeptoolsr_list_tools import main; main()',
+         'serve', '--cacheBytes', '-1'],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert result.returncode == 2 and '--cacheBytes' in result.stderr
 
 
 def test_hello_and_warm_render(worker, tmp_path):
     from importlib.metadata import version
 
-    assert worker.hello == {'hello': {
-        'protocol': 2, 'version': version('deepToolsR'),
-        'tools': ['plotMatrixR', 'plotHeatmapR', 'plotProfileR',
-                  'computeMatrixOperationsR'],
-        'preferred_plot_tool': 'plotMatrixR'}}
+    hello = worker.hello['hello']
+    assert hello['protocol'] == 2 and hello['version'] == version('deepToolsR')
+    assert {'plotMatrixR', 'plotHeatmapR', 'plotProfileR'} <= set(hello['tools'])
+    assert hello['preferred_plot_tool'] == 'plotMatrixR'
     worker.send({'id': 'first', 'command': command(tmp_path, suffix='first'),
                  'progress': True})
     stages = []
@@ -125,9 +121,8 @@ def test_hello_and_warm_render(worker, tmp_path):
     worker.send({'id': 'second', 'command': command(tmp_path, suffix='second')})
     second = worker.response('second')
     assert second['ok'] is True
-    assert 'statistics' in second['reused']
-    assert 'scene_digest' not in second
-    assert Path(second['outputs'][0]).is_file()
+    assert Path(second['outputs'][0]).read_bytes() == \
+        Path(first['outputs'][0]).read_bytes()
 
 
 BAD_PROTOCOL = [
@@ -185,18 +180,58 @@ def test_input_describe_info_and_reload(worker, tmp_path):
          'info', '--json', '-m', str(MATRIX)],
         capture_output=True, text=True, check=True)
     assert info['info'] == json.loads(cli.stdout)
-    worker.send({'id': 'a', 'command': command(tmp_path, suffix='a')})
-    assert worker.response('a')['ok']
+    # Reload: the next render reads the file's new content.
+    data = tmp_path / 'data.mat.gz'
+    other = MATRIX.parent / 'master.mat.gz'
+
+    def render(suffix):
+        worker.send({'id': suffix, 'command': [
+            'plotProfileR', '-m', str(data), '-o', str(tmp_path / f'{suffix}.png')]})
+        return worker.response(suffix)
+
+    data.write_bytes(MATRIX.read_bytes())
+    assert render('a')['ok']
+    data.write_bytes(other.read_bytes())
     worker.send({'id': 'reload', 'reload': True})
     assert worker.response('reload')['ok']
-    worker.send({'id': 'b', 'command': command(tmp_path, suffix='b')})
-    assert 'matrix' in worker.response('b')['recomputed']
+    assert render('b')['ok']
+    png = {name: (tmp_path / f'{name}.png').read_bytes() for name in 'ab'}
+    assert png['b'] != png['a']
+    data.write_bytes(MATRIX.read_bytes())
     worker.send({'reload': True})
-    worker.send({'id': 'c', 'command': command(tmp_path, suffix='c')})
+    worker.send({'id': 'c', 'command': [
+        'plotProfileR', '-m', str(data), '-o', str(tmp_path / 'c.png')]})
     idless_reload_reply = worker.receive()
     assert idless_reload_reply['id'] == 'c'
     assert idless_reload_reply['ok'] is True
-    assert 'matrix' in idless_reload_reply['recomputed']
+    assert (tmp_path / 'c.png').read_bytes() == png['a']
+
+
+def test_describe_load_returns_the_full_record_or_an_option_error(worker, tmp_path):
+    rng = np.random.default_rng(7)
+    levels = np.repeat([0.0, 10.0, 20.0], 10)[:, None]
+    matrix = write_three_group_matrix(tmp_path / 'm.gz', levels + rng.random((30, 4)))
+    worker.send({'id': 'load', 'describe': [
+        'plotHeatmapR', '-m', matrix, '--kmeans', '3'], 'load': True})
+    reply = worker.response('load')
+    assert reply['ok'] and reply['describe']['values_read'] is True
+    assert all(group['regions'] for group in reply['describe']['groups'])
+    # The plot refuses 31 clusters of 30 rows; describe must too, as the
+    # options error a client can show, never an internal failure.
+    for load in (False, True):
+        worker.send({'id': f'many-{load}', 'describe': [
+            'plotProfileR', '-m', matrix, '--kmeans', '31'], 'load': load})
+        reply = worker.response(f'many-{load}')
+        assert reply['ok'] is False, reply
+        assert reply['error']['kind'] == 'options', reply
+        assert 'cluster' in reply['error']['message'], reply
+    for bad in ({'id': 'x', 'command': ['plotProfileR'], 'load': True},
+                {'id': 'x', 'info': ['-m', 'matrix.gz'], 'load': True},
+                {'id': 'x', 'describe': ['plotProfileR'], 'load': 'yes'}):
+        worker.send(bad)
+        failed = worker.receive()
+        assert failed['ok'] is False and failed['error']['kind'] == 'protocol'
+        assert 'load' in failed['error']['message']
 
 
 def test_malformed_matrix_is_input(worker, tmp_path):

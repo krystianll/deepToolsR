@@ -331,6 +331,14 @@ def describe(tool, argv, *, force_load=False):
         return session.describe([tool, *argv], force_load=force_load)
 
 
+def warning_collector(found):
+    """An ``emit`` that keeps parse warnings for a record's ``warnings``."""
+    def emit(stream, message):
+        if stream == 'stderr':
+            found.append(('warning', message.rstrip('\n')))
+    return emit
+
+
 def describe_session(session, command, *, force_load=False,
                      cancelled=lambda: False, progress=None):
     """Describe using a resident matrix only when membership needs values.
@@ -341,16 +349,18 @@ def describe_session(session, command, *, force_load=False,
     polled at the stages ``PlotSession.run`` uses and raises ``Cancelled``;
     ``progress`` receives each stage name there, as ``run`` reports it.
     """
-    session.stage('parse', cancelled, progress)
+    from deeptoolsr.session import StagedNumeric
+
+    def stage(name):
+        session.stage(name, cancelled, progress)
+
+    stage('parse')
     tool, *argv = command
     if tool not in TOOLS:
         raise OptionError(f'unsupported tool: {tool}')
     warnings = []
-    args = parse_command(
-        tool, argv, 'describe',
-        emit=lambda stream, message: (
-            stream == 'stderr' and
-            warnings.append(('warning', message.rstrip('\n')))))
+    args = parse_command(tool, argv, 'describe',
+                         emit=warning_collector(warnings))
     session.apply_run_defaults(args, argv)
     path = run_options.config_path(args.config)
     raw = run_options.read_config_bytes(path)
@@ -365,24 +375,40 @@ def describe_session(session, command, *, force_load=False,
     # Membership that needs values is predicted from the header unless the
     # caller asks for the values (a front end describes after every edit);
     # filtering and clustering leave the group sizes unknown.
-    predicted = not force_load and not spec.counts_from_header()
-    if force_load:
-        session.stage('load', cancelled, progress)
-        matrix = session.matrix_for(args.matrixFile, threads)
-        header = matrix.header
-        session.stage('order', cancelled, progress)
-        layout, prepared = session.layout(spec, threads)
-    else:
+    if not force_load:
         layout, prepared = predict_layout(header, spec)
-    warnings += [(warning.kind,
-                  warning_text(warning, layout,
-                               regions_label=args.regionsLabel).rstrip('\n'))
-                 for warning in prepared]
+        return describe_parsed(tool, args, header, spec, layout, prepared,
+                               warnings)
+    stage('load')
+    matrix = session.matrix_for(args.matrixFile, threads)
+    stage('order')
+    layout, prepared = session.layout(spec, threads)
+    return describe_parsed(tool, args, matrix.header, spec, layout, prepared,
+                           warnings, matrix=matrix,
+                           numeric=StagedNumeric(session, stage))
+
+
+def describe_parsed(tool, args, header, spec, layout, prepared, warnings, *,
+                    matrix=None, numeric=None):
+    """The record of a parsed request over its (predicted or real) rows.
+
+    ``prepared`` are the rows' preparation warnings. With ``matrix`` (the
+    values read) and ``numeric`` (a ``StagedNumeric``), the record holds the
+    drawn colour and Y limits and the profile pseudocounts.
+    """
+    predicted = matrix is None and not spec.counts_from_header()
+    warnings = list(warnings) + [
+        (warning.kind, warning_text(
+            warning, layout, regions_label=args.regionsLabel).rstrip('\n'))
+        for warning in prepared]
     figure_spec = project_matrix_spec(args, tool)
     with collecting_problems() as found:
         sizes = (len(layout.origins) * (UNKNOWN_COUNT,) if predicted
                  else None)
         labels = command_labels(args, layout, spec, header, counts=sizes)
+        if labels.unformed is not None:
+            warnings.append(('unformed_labels', warning_text(
+                labels.unformed, layout).rstrip('\n')))
         try:
             plan, sample_plans, scales = resolve_matrix_plan(
                 header, layout, labels, figure_spec, sizes)
@@ -399,12 +425,12 @@ def describe_session(session, command, *, force_load=False,
                 for scale in scales['yScale']]
     limits = False
     profile = (figure_spec, None, None, None)
-    if force_load:
-        data = PlotData(matrix, layout, labels, threads)
+    if matrix is not None:
+        data = PlotData(matrix, layout, labels, args.run_options.threads)
         limits = (None if colorbars is None else _z_limits(
-            session, data, figure_spec, plan, scales, cancelled, progress))
+            numeric, data, figure_spec, plan, scales))
         if figure_spec.show_profile:
-            profile = _profile_numbers(session, data, figure_spec, plan,
+            profile = _profile_numbers(numeric, data, figure_spec, plan,
                                        sample_plans, scales)
     return _record(tool, layout, group_numbers(layout, spec), labels, plan,
                    sample_plans, y_scales, colorbars, warnings,
@@ -413,8 +439,8 @@ def describe_session(session, command, *, force_load=False,
                    profile)
 
 
-def _profile_numbers(session, data, spec, plan, sample_plans, scales):
-    """The plot's profile statistics (session-cached) and its Y limits.
+def _profile_numbers(numeric, data, spec, plan, sample_plans, scales):
+    """The plot's profile statistics (from ``numeric``) and its Y limits.
 
     Returns ``(spec, statistics, automatic, y_limits)``: ``automatic`` are
     the statistics with an automatic pseudocount, the drawn ones unless
@@ -428,7 +454,7 @@ def _profile_numbers(session, data, spec, plan, sample_plans, scales):
     options = statistics_spec(spec)
 
     def batch(options):
-        return dict(zip(keys, session.statistics_batch(
+        return dict(zip(keys, numeric.statistics_batch(
             data, pairs, options, data.threads)))
     statistics = batch(options)
     automatic = (batch(replace(options, pseudocount=-1))
@@ -438,8 +464,9 @@ def _profile_numbers(session, data, spec, plan, sample_plans, scales):
     return spec, statistics, automatic, y_limits
 
 
-def _z_limits(session, data, spec, plan, scales, cancelled, progress):
-    """Each heatmap block's automatic and effective limits, cached scans.
+def _z_limits(numeric, data, spec, plan, scales):
+    """Each heatmap block's automatic and effective limits, scans from
+    ``numeric``.
 
     Returns per cell and block ``([auto low, auto high], [low, high])``;
     the automatic limits are those of the block's limit slot
@@ -447,9 +474,7 @@ def _z_limits(session, data, spec, plan, scales, cancelled, progress):
     """
     from deeptoolsr.plotting.colorbars import limit_slots
     from deeptoolsr.plotting.heatmap import _limits, heatmap_scales
-    from deeptoolsr.session import StagedNumeric
 
-    numeric = StagedNumeric(session, cancelled, progress)
     cell_slots, slots = limit_slots(
         spec, plan, len(data.matrix.header.sample_labels))
     _, auto_lows, auto_highs, _ = _limits(
